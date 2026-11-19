@@ -4204,6 +4204,14 @@ function FX.removeStatus(key)
     if fn:sub(1, #aclaim) == aclaim then os.remove(FX.ASK_DIR .. "/" .. fn) end
     if fn:sub(1, #atmp) == atmp then os.remove(FX.ASK_DIR .. "/" .. fn) end
   end
+  -- answers to Claude Code's own prompts (cc-native.sh, 2026-11-19): every "<key>." file -- each
+  -- nonce's answer, its claims and temps (cc_remove too). "k9." never matches another key's "k90.".
+  if type(key) == "string" and key ~= "" and not key:find("/", 1, true) then
+    local nprefix = key .. "."
+    for _, fn in ipairs(FX.readDir(FX.NATIVE_DIR)) do
+      if fn:sub(1, #nprefix) == nprefix then os.remove(FX.NATIVE_DIR .. "/" .. fn) end
+    end
+  end
   -- the session mailbox, a folder of messages: every file in it, then the folder (cc_remove too).
   -- A key that could name anything outside it never gets that far.
   if core.mailboxKeyOk(key) then
@@ -5676,6 +5684,80 @@ function FX.annotateAsks(list, bannerOn)
         FX.mergeAlert("❓ " .. name .. " asks: " .. core.capChars(tostring(it.askView and it.askView.question or ""), 120) .. "  -- answer it in Shepherd")
         if bannerOn then FX.notify("Shepherd · " .. name .. " asks", it.askView and it.askView.question or "", { key = it.key }) end
       end
+    end
+  end
+end
+
+-- ---- native prompts from the card (2026-11-19) -------------------------------------------
+-- cc-native.sh holds Claude Code's own permission prompt -- and a plan's ExitPlanMode -- BESIDE the
+-- tab's dialog while native.enabled is on (Adam's call: built switched off). Adam answers on the
+-- card; <NATIVE_DIR>/<key>.<nonce>.answer, bound to the nonce on the session's status file READ FROM
+-- DISK, goes back to Claude Code as the PermissionRequest decision. No keystrokes, no tab -- but the
+-- tab's own dialog stays on screen, dead, so the toast says to ignore it.
+FX.NATIVE_DIR = os.getenv("CC_NATIVE_DIR") or ((os.getenv("HOME") or "") .. "/.claude/cc-native")
+FX._nativeSent = {}   -- nonce -> true: answered once, a second click does nothing
+
+-- The nonce the hook wrote, straight from disk: never one the panel remembered.
+function FX.nativeNonceOnDisk(key)
+  local ok, st = pcall(function() return core.json.decode(FX.readFile(STATUS_DIR .. "/" .. key .. ".json") or "") end)
+  if not ok or type(st) ~= "table" or type(st.native_nonce) ~= "string" or st.native_nonce == "" then return nil end
+  return st.native_nonce
+end
+
+-- Approve / Deny on a held prompt: core.handleAction routes them here. opts = { mode = a plan's mode
+-- (the button Adam pressed), note = the reason typed beside Deny }. Asks core.nativeAnswerAllowed --
+-- THE one decision, where Adam's hard rules go -- with the nonce on disk before it writes anything.
+function FX.answerNative(it, verdict, opts)
+  opts = type(opts) == "table" and opts or {}
+  local key = type(it) == "table" and it.key or nil
+  if not key then return false end
+  local name = tostring(it.label or it.name or key)
+  local nonce = FX.nativeNonceOnDisk(key)
+  if not nonce then
+    FX.alert("⚠️ " .. name .. ": that prompt isn't waiting in Shepherd any more -- answer it in its tab")
+    return false
+  end
+  if FX._nativeSent[nonce] then return false end   -- already answered
+  local ok, why = core.nativeAnswerAllowed(it, verdict, { mode = opts.mode, note = opts.note, nonce = nonce, now = FX.now() })
+  if not ok then
+    print("[cc-dashboard] ⚠️ native answer refused for " .. name .. ": " .. tostring(why))
+    FX.alert("⚠️ " .. name .. ": " .. tostring(why))
+    return false
+  end
+  local body, bwhy = core.nativeAnswerBody(nonce, verdict, opts)
+  if not body then FX.alert("⚠️ " .. name .. ": " .. tostring(bwhy)); return false end
+  if not FX.writeFileAtomic(FX.NATIVE_DIR .. "/" .. key .. "." .. nonce .. ".answer", core.json.encode(body)) then
+    print("[cc-dashboard] ❌ couldn't write the native answer for " .. name)
+    FX.alert("❌ Couldn't send the answer to " .. name .. " -- answer it in its tab")
+    return false
+  end
+  FX._nativeSent[nonce] = true
+  local tool = tostring(type(it.pending) == "table" and it.pending.tool or "?")
+  local what
+  if verdict == "allow" then
+    local m = body.mode and core.nativePlanMode(body.mode)
+    what = m and ("✅ Approved " .. name .. "'s plan -- it carries on in " .. m.label)
+      or ("✅ Approved " .. name .. "'s " .. tool)
+  else
+    what = core.nativeIsPlan(it) and ("📋 Sent " .. name .. " back to planning") or ("⛔ Denied " .. name .. "'s " .. tool)
+  end
+  FX.alert(what .. " -- the tab's own dialog stays on screen: ignore it", 4)
+  ledgerFor(it, { type = "native_answer", verdict = verdict, tool = tool, mode = body.mode, note = body.note,
+                  summary = core.capChars(tostring(type(it.pending) == "table" and it.pending.summary or ""), 200) })
+  FX.askRepaint()
+  return true
+end
+
+-- Every tick: mark the prompts cc-native.sh holds (the card answers them), each with its view --
+-- every button's verdict from core.nativeAnswerAllowed. After annotateAsks, before annotateNeedsYou
+-- (which reads it.nativeHeld). An answered prompt drops off at once (FX._nativeSent).
+function FX.annotateNative(list)
+  local now = FX.now()
+  for _, it in ipairs(list or {}) do
+    it.nativeHeld, it.nativeView = nil, nil
+    if core.nativeHeld(it, now) and not FX._nativeSent[it.native_nonce] then
+      it.nativeView = core.nativeView(it, now)
+      it.nativeHeld = it.nativeView ~= nil or nil
     end
   end
 end
@@ -14656,6 +14738,21 @@ local HTML = [[
   #d-ask .ask-send { font-weight:600; color:var(--surface); background:var(--st-approval); border:1px solid var(--st-approval); }
   #d-ask .ask-send:disabled { opacity:.65; cursor:default; }
   #d-ask .ask-release { color:var(--muted); background:none; border:1px solid #3a4a66; }
+  /* 2026-11-19: Claude Code's own prompt held for the card (cc-native.sh) -- a plan's text and its
+     Approve-per-mode row; an ordinary prompt is answered with Approve / Deny below. */
+  #d-native { display:none; margin:8px 0 0; border:1px solid var(--st-approval); border-radius:8px; padding:6px 8px 8px; }
+  #d-native .nat-line { font-size:12px; color:var(--text-2); }
+  #d-native .nat-plan { white-space:pre-wrap; overflow-wrap:anywhere; font-family:ui-monospace,Menlo,monospace; font-size:11px;
+    line-height:1.45; max-height:220px; overflow:auto; margin:6px 0 0; padding:6px 8px; color:var(--text-2);
+    background:var(--surface); border:1px solid var(--border); border-radius:6px; }
+  #d-native .nat-cut { font-size:11px; color:var(--dim); margin-top:2px; }
+  #d-native .nat-acts { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  #d-native .nat-btn { flex:1 1 0; min-width:0; box-sizing:border-box; font-size:12px; border-radius:8px; padding:6px 8px;
+    cursor:pointer; font-family:inherit; line-height:1.3; font-weight:600; color:var(--surface);
+    background:var(--st-approval); border:1px solid var(--st-approval); }
+  #d-native .nat-btn:disabled { opacity:.5; cursor:default; }
+  #d-native .nat-keep { color:var(--muted); background:none; border:1px solid #3a4a66; font-weight:400; }
+  #d-native .nat-hint { font-size:11px; color:var(--dim); margin-top:6px; }
   .tile.needs { animation:askglow 1.2s ease-in-out infinite; }
   @keyframes askglow { 0%,100% { box-shadow:0 0 0 3px var(--st-approval); } 50% { box-shadow:0 0 0 3px var(--st-approval), 0 0 22px var(--st-approval); } }
   .tile.needs .meta { color:var(--st-approval); font-weight:600; }
@@ -15382,6 +15479,7 @@ local HTML = [[
       <div id="d-pending"></div>
       <div id="d-change"></div>
       <div id="d-ask"></div>
+      <div id="d-native"></div>
       <div id="d-activity"></div>
       <div id="d-prompt"></div>
       <div id="d-meta"></div>
@@ -15574,6 +15672,8 @@ local HTML = [[
       <div class="s-sec">Questions</div>
       <label class="s-row"><input type="checkbox" id="s-ask-en"> Answer questions in Shepherd (a session's AskUserQuestion is held for its card)</label>
       <div class="s-help">On by default. On: while Shepherd is running, a session's question is held by the cc-ask.sh hook and you answer it on its card &mdash; each option with its explanation &mdash; with no tab. "Answer in the tab instead" hands it back, and the tab's own picker takes over after 2&nbsp;min, at once while you're away from the Mac (locked, or no keyboard or mouse for 2&nbsp;min, so Remote Control shows it), or when Shepherd isn't running. Off: questions go straight to the tab, as Claude Code does on its own. Takes effect on the next question; needs the hooks from <code>make setup</code>.</div>
+      <label class="s-row"><input type="checkbox" id="s-native-en"> Answer Claude Code's own prompts in Shepherd (permission prompts and plans, on the card)</label>
+      <div class="s-help">Off by default. On: while Shepherd is running, the cc-native.sh hook waits beside Claude Code's own permission dialog, so the card's Approve and Deny (with a reason) answer it from Shepherd &mdash; even in a VS Code window shared with other sessions. A plan shows its text and three Approve buttons &mdash; Auto, Accept edits, Ask before edits &mdash; plus Keep planning. The tab's dialog stays up after you answer on the card: ignore it. Answering in the tab still works; the card lets go once the tab has answered. Takes effect on the next prompt; needs the hooks from <code>make setup</code>.</div>
 
       <div class="s-sec">Approval gate (advanced)</div>
       <label class="s-row"><input type="checkbox" id="s-gate"> Arm the approval gate (route permission prompts to this panel)</label>
@@ -16331,6 +16431,11 @@ local HTML = [[
         if(it.stale || !it.key) return false;
         // a question held for Shepherd is answered with its own buttons (mirrors core.selectActionable)
         if((action === "approve" || action === "deny") && it.askHeld) return false;
+        // 2026-11-19: a prompt cc-native.sh holds counts only when the card may answer it as it stands
+        // (a plan needs its mode chosen on the card) -- core.nativeAnswerAllowed's verdict, stamped as
+        // nativeView (mirrors core.selectActionable)
+        var natHeld = !!it.nativeHeld && !it.remote;
+        if(action === "approve" && natHeld && !(it.nativeView && it.nativeView.allow && it.nativeView.allow.ok)) return false;
         // R3-09: mirror core.remoteActionAllowed so the bulk-bar count matches what
         // Lua selectActionable will actually act on. Remote (bridge) tiles: headless
         // approve/deny only (and only while gate=='waiting'). There is no remote-keystroke
@@ -16341,8 +16446,9 @@ local HTML = [[
         }
         // 2026-10-13: mirror core.handleAction's shared-window refusal -- a window that hosts other
         // sessions takes headless actions only (an armed gate's approve/deny), so the count is the click
+        // (2026-11-19: a held native prompt's approve is a file too)
         if(it.editor !== "kitty" && (it.sharedWindow|0) > 1
-           && !((action === "approve" || action === "deny") && it.gate === "waiting")) return false;
+           && !((action === "approve" || action === "deny") && (it.gate === "waiting" || natHeld))) return false;
         return (rule.match !== undefined) ? (it.status === rule.match) : (it.status !== rule.exclude);
       }).map(function(it){ return it.key; });
     }
@@ -17948,6 +18054,7 @@ local HTML = [[
       val("s-clean-hours", cv(cfg,"cleanup.idleHours",12));
       ck("s-drain-en",   cv(cfg,"drain.enabled",false));
       ck("s-ask-en",     cv(cfg,"ask.enabled",true));    // must match cc-ask.sh's default
+      ck("s-native-en",  cv(cfg,"native.enabled",false));   // must match cc-native.sh's default (off, 2026-11-19)
       ck("s-resp-en",    cv(cfg,"respawn.enabled",false));
       ck("s-resp-auto",  cv(cfg,"respawn.auto.enabled",false));
       val("s-resp-max",  cv(cfg,"respawn.auto.maxRetries",3));
@@ -18052,6 +18159,8 @@ local HTML = [[
         drain: { enabled: ck("s-drain-en") },
         // ask carries NO waitSeconds key: SETTINGS_KEEP_SUBKEYS preserves a hand-edited one.
         ask: { enabled: ck("s-ask-en") },
+        // 2026-11-19: native carries NO waitSeconds key: SETTINGS_KEEP_SUBKEYS preserves a hand-edited one.
+        native: { enabled: ck("s-native-en") },
         respawn: { enabled: ck("s-resp-en"),
                    auto: { enabled: ck("s-resp-auto"), maxRetries: num("s-resp-max",3),
                            staleSeconds: num("s-resp-stale",600) } },
@@ -18897,6 +19006,47 @@ local HTML = [[
       el.style.display = "block";
     }
     function answerAsk(qi, oi){ if(selectedKey) send("answer", selectedKey, String(oi)); }
+    // 2026-11-19: Claude Code's own prompt held for the card by cc-native.sh (it.nativeHeld). An
+    // ordinary prompt is answered with Approve / Deny below (core.handleAction routes them to the
+    // hook's answer file, no keystrokes); a plan shows its text and an Approve per mode, plus Keep
+    // planning (the panel's Deny, with the reason typed beside it). Each button's verdict is
+    // core.nativeAnswerAllowed's, stamped as it.nativeView: a refused one is greyed with its why.
+    // textContent only -- the plan and the summary were written by a session.
+    var NATF = { sig: "" };
+    function renderNative(it){
+      var el = document.getElementById("d-native");
+      if(!el) return;
+      var v = (it && it.nativeHeld) ? it.nativeView : null;
+      if(!v){ el.style.display = "none"; el.textContent = ""; NATF.sig = ""; return; }
+      var sig = it.key + "|" + String(it.native_nonce || "") + "|" + JSON.stringify(v);
+      if(NATF.sig === sig) return;   // the 1Hz refresh keeps the box as it is
+      NATF.sig = sig;
+      el.textContent = "";
+      el.appendChild(askEl("div", "nat-line", v.plan
+        ? "📋 Claude Code asks to leave plan mode. Approve it here into the mode it carries on in, or send it back to planning -- from Shepherd, no tab needed."
+        : "🛂 Claude Code's own prompt. Approve or Deny below answers it from Shepherd -- no tab needed, even in a shared window."));
+      if(v.plan){
+        if(v.planText) el.appendChild(askEl("div", "nat-plan", v.planText));
+        if(v.planCut) el.appendChild(askEl("div", "nat-cut", "The plan is longer than this -- the tab shows all of it."));
+        var acts = askEl("div", "nat-acts");
+        (v.modes || []).forEach(function(m){
+          var b = askEl("button", "nat-btn", "Approve · " + m.label);
+          b.setAttribute("data-mode", m.mode);   // read back with getAttribute, never an inline JS string
+          b.disabled = !m.ok;
+          if(!m.ok && m.why) b.title = m.why;
+          b.onclick = function(){ if(selectedKey) send("approve", selectedKey, b.getAttribute("data-mode")); };
+          acts.appendChild(b);
+        });
+        var keep = askEl("button", "nat-btn nat-keep", "Keep planning");
+        keep.disabled = !(v.deny && v.deny.ok);
+        keep.title = (keep.disabled && v.deny && v.deny.why) ? v.deny.why : "Send it back to planning, with the reason typed beside Deny below";
+        keep.onclick = function(){ act("deny"); };
+        acts.appendChild(keep);
+        el.appendChild(acts);
+      }
+      el.appendChild(askEl("div", "nat-hint", "After you answer here the tab keeps showing its own dialog -- ignore it."));
+      el.style.display = "block";
+    }
     // 2026-09-29: what it's working on, under the name row (rebuilt only when it changes)
     function renderWorking(it){
       var el = document.getElementById("d-working"); if(!el) return;
@@ -19399,7 +19549,8 @@ local HTML = [[
       renderNotes(it);   // 2026-09-29: auto-compact's notes line
       var pend = document.getElementById("d-pending");
       if(it.pending && it.pending.summary){
-        pend.textContent = "Wants: " + it.pending.summary + (it.gate === "waiting" ? "  (hands-free approve)" : "");
+        pend.textContent = "Wants: " + it.pending.summary + (it.gate === "waiting" ? "  (hands-free approve)"
+          : ((it.nativeHeld && it.nativeView) ? "  (answer it here)" : ""));
         pend.style.display = "block";
       } else { pend.style.display = "none"; }
       renderChange(it);   // 2026-11-19 (round 4 #3): an Edit / Write's change under Wants
@@ -19411,6 +19562,7 @@ local HTML = [[
       if(it.last_prompt){ pr.textContent = "Last: " + it.last_prompt; pr.style.display="block"; }
       else { pr.style.display="none"; }
       renderAsk(it);
+      renderNative(it);   // 2026-11-19: Claude Code's own prompt held for the card (cc-native.sh)
       renderMeta(it);
       syncGateSelect(it);
       renderDecisions();
@@ -19475,13 +19627,21 @@ local HTML = [[
       // 2026-10-14: a card red only for its OWN crossing has no prompt here -- an Approve would type
       // keystrokes at nothing. Its Approve and Deny are the crossing's, in its box (renderCrossing).
       var crossOnly = !remote && it.needsYouSource === "cross" && st !== "approval" && st !== "error" && !gateWait;
-      lockCtl(bdeny, crossOnly ? CROSS_LOCK_T : ((remote && !remoteWait) ? REMOTE_T : ((shared && !gateWait) ? SHARED_T : "")));
+      // 2026-11-19: Claude Code's own prompt held for the card (cc-native.sh): Approve / Deny write the
+      // hook's answer file -- no keystrokes, so a shared window takes them -- and each is greyed with
+      // core.nativeAnswerAllowed's why when the card may not give that answer (it.nativeView).
+      var natHeld = !remote && !!(it.nativeHeld && it.nativeView);
+      var NATIVE_LOCK_T = "The card can't give this answer -- answer it in its tab";
+      lockCtl(bdeny, crossOnly ? CROSS_LOCK_T : ((remote && !remoteWait) ? REMOTE_T : ((shared && !gateWait && !natHeld) ? SHARED_T
+        : ((natHeld && !it.nativeView.deny.ok) ? (it.nativeView.deny.why || NATIVE_LOCK_T) : ""))));
       // The deny reason travels only with a headless deny on THIS machine (a sidecar beside the
-      // gate's decision file): a keystroke deny has nowhere to put it, a remote one drops it.
+      // gate's decision file, or the native answer file): a keystroke deny has nowhere to put it, a
+      // remote one drops it.
       var dnote = document.getElementById("deny-note");
       if(dnote){
-        dnote.style.display = (gateWait && !remote) ? "" : "none";
-        if(!(gateWait && !remote)) dnote.value = "";
+        var noteOn = (gateWait || natHeld) && !remote;
+        dnote.style.display = noteOn ? "" : "none";
+        if(!noteOn) dnote.value = "";
       }
       // Errored session: the Approve button becomes Continue (types "continue" + Enter to
       // resume the aborted turn). Restored to Approve for every other status.
@@ -19497,14 +19657,18 @@ local HTML = [[
       }
       // Remote: Approve works only as a headless gate decision (waiting), and
       // Continue (keystrokes) never does. A shared window: the same rule.
+      // A held prompt's Approve is headless too; a plan's bare Approve is greyed with core's why
+      // (it is approved into a mode, with the buttons in its box).
       lockCtl(bap, crossOnly ? CROSS_LOCK_T : ((remote && (!remoteWait || st === "error")) ? REMOTE_T
-        : ((shared && (!gateWait || st === "error")) ? SHARED_T : "")));
+        : ((shared && ((!gateWait && !natHeld) || st === "error")) ? SHARED_T
+        : ((natHeld && st !== "error" && !it.nativeView.allow.ok) ? (it.nativeView.allow.why || NATIVE_LOCK_T) : ""))));
       // 2026-09-22: re-stamped every tick so the revealed gate row disappears again the
       // moment the gate is answered. The body class does the hiding; these two say which
       // subset the CSS lets back through (see the body.nochrome rules).
       var dact = document.getElementById("d-actions");
       if(dact){
-        var mode = detailChromeMode(document.body.classList.contains("nochrome"), it.gate, st);
+        // 2026-11-19: a prompt cc-native.sh holds is answered with the same row as an armed gate
+        var mode = detailChromeMode(document.body.classList.contains("nochrome"), natHeld ? "waiting" : it.gate, st);
         var dcls = dact.classList;
         dcls.toggle("dc-gate", mode === "gate");
         dcls.toggle("dc-err", mode === "error");
@@ -21713,6 +21877,8 @@ local HTML = [[
       var wo = "";
       if(it.askHeld && it.askLine){
         meta = it.askLine;   // a question held for Adam: answered on the card (cc-ask.sh, 2026-09-11)
+      } else if(it.nativeHeld && it.nativeView && it.nativeView.line){
+        meta = it.nativeView.line;   // 2026-11-19: Claude Code's own prompt, answered on the card (cc-native.sh)
       } else if(st === "approval" && it.pending && it.pending.summary){
         meta = "wants: " + it.pending.summary;
       } else if(st === "error"){
@@ -23462,6 +23628,7 @@ function FX._refreshBody()
   FX.annotateCheckers(list)       -- each session's latest merge-checker verdict (2026-09-29)
   FX.annotateTabless(list, cfg)   -- a claude process with no tab in its window (2026-09-11)
   FX.annotateAsks(list, bannerOn)   -- a question held for Adam by cc-ask.sh (2026-09-11)
+  FX.annotateNative(list)   -- Claude Code's own prompt held for the card by cc-native.sh (2026-11-19)
   -- the session mailbox (2026-09-29): cards whose message waits, and a typed nudge where allowed
   do
     local okm, errm = pcall(FX.stepMailbox, list)

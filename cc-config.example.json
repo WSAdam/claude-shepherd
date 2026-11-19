@@ -214,6 +214,12 @@
     "waitSeconds": 900
   },
 
+  "native": {
+    "_comment": "Answer Claude Code's own permission prompts and plans from Shepherd (OFF by default, 2026-11-19; switch it on here or with Settings > Approvals > 'Answer Claude Code's own prompts in Shepherd'; needs make setup to wire the cc-native.sh hook). true: while Shepherd is running, the hook waits beside the tab's own dialog, so the card's Approve / Deny answer the prompt with no tab, and a plan (ExitPlanMode) is approved into Auto, Accept edits or Ask before edits, or sent back to planning. The tab's dialog stays up after a card answer -- ignore it. Answering in the tab still works; the hook lets go once the transcript shows the tool's result, a newer prompt arrives, Shepherd stops, or waitSeconds (default 3600, max 3600) runs out.",
+    "enabled": false,
+    "waitSeconds": 3600
+  },
+
   "tabless": {
     "_comment": "Leftover claude processes with no tab (a new conversation was started in their tab). Shepherd marks them '⊘ no tab' with End session, and ends one by itself once it has been tab-less AND idle for autoEndMinutes (default 10) -- after a ps check that it's still that window's claude process, never one that's waiting on you or running agents, and one that reads Working only when its transcript ends in the 'Request interrupted by user' marker (quiet alone never counts: a long build is just as quiet) -- with a toast saying so. Its chat stays saved. 0 = never end them automatically.",
     "autoEndMinutes": 10

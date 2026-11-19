@@ -151,5 +151,8 @@
   "alerts": {
     "idleMinutes": 15,
     "voice": false
+  },
+  "native": {
+    "enabled": false
   }
 }

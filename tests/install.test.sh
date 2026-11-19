@@ -75,6 +75,24 @@ exists "copies cc-ask.sh -> claude dir" "$CDIR/cc-ask.sh"
 assert_json "cc-worktree-guard.sh runs for EnterWorktree only" "$CDIR/settings.json" \
   '[.hooks.PreToolUse[] | select(.hooks[].command | contains("cc-worktree-guard.sh")) | .matcher] | join(",")' "EnterWorktree"
 exists "copies cc-worktree-guard.sh -> claude dir" "$CDIR/cc-worktree-guard.sh"
+# 2026-11-19: Claude Code's own prompts answered from the card -- cc-native.sh waits beside the tab's
+# dialog for up to 3600s, in the PermissionRequest group Shepherd already owns, after cc-status.sh.
+assert_json "cc-native.sh runs on PermissionRequest" "$CDIR/settings.json" \
+  '[.hooks.PermissionRequest[].hooks[].command | select(contains("cc-native.sh"))] | length' "1"
+assert_json "cc-native.sh carries a 3630s timeout" "$CDIR/settings.json" \
+  '.hooks.PermissionRequest[].hooks[] | select(.command | contains("cc-native.sh")) | .timeout' "3630"
+assert_json "...in the one PermissionRequest group, cc-status.sh still first" "$CDIR/settings.json" \
+  '[(.hooks.PermissionRequest | length), (.hooks.PermissionRequest[0].hooks[0].command | contains("cc-status.sh"))] | map(tostring) | join(",")' "1,true"
+exists "copies cc-native.sh -> claude dir" "$CDIR/cc-native.sh"
+# ...and an install from before it gains it on make setup, once, and a re-run changes nothing.
+jq '.hooks.PermissionRequest[0].hooks |= map(select(.command | contains("cc-native.sh") | not))' "$CDIR/settings.json" \
+  > "$CDIR/settings.json.old" && mv "$CDIR/settings.json.old" "$CDIR/settings.json"
+CC_INSTALL_CLAUDE_DIR="$CDIR" CC_INSTALL_HS_DIR="$HSDIR" CC_INSTALL_NO_APP=1 bash "$ROOT/install.sh" >/dev/null 2>&1
+assert_json "an older install gains cc-native.sh on make setup, in its PermissionRequest group" "$CDIR/settings.json" \
+  '[(.hooks.PermissionRequest | length), ([.hooks.PermissionRequest[0].hooks[] | select(.command | contains("cc-native.sh")) | .timeout] | join(","))] | map(tostring) | join(",")' "1,3630"
+nat_once="$(cat "$CDIR/settings.json")"
+CC_INSTALL_CLAUDE_DIR="$CDIR" CC_INSTALL_HS_DIR="$HSDIR" CC_INSTALL_NO_APP=1 bash "$ROOT/install.sh" >/dev/null 2>&1
+assert_eq "...and a re-run leaves settings.json as it was" "$nat_once" "$(cat "$CDIR/settings.json")"
 # 2026-11-19: REQUIREMENT CHANGE -- resume at the limit reset was removed (Adam: "prune features I
 # have no use for"): cc-resume.sh is no longer copied or wired, and every error still reaches cc-status.sh
 assert_json "cc-resume.sh isn't wired any more" "$CDIR/settings.json" \

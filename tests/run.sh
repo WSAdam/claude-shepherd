@@ -103,6 +103,9 @@ echo ""
 echo "== bash: questions held for Shepherd (cc-ask.sh) =="
 bash "$DIR/ask-hold.test.sh" || fail=1
 echo ""
+echo "== bash: Claude Code's own prompts and plans answered on the card (cc-native.sh) =="
+bash "$DIR/native.test.sh" || fail=1
+echo ""
 echo "== bash: audit ledger =="
 bash "$DIR/ledger.test.sh" || fail=1
 echo ""
@@ -153,6 +156,9 @@ node "$DIR/review-open.test.js" || fail=1
 echo ""
 echo "== node: an approval card's change -- an Edit / Write / MultiEdit drawn as a capped line diff under Wants, every line escaped, a cut change says so (behavioral, runs the shipped changeLineDiff / changeDiffHtml) =="
 node "$DIR/change-diff.test.js" || fail=1
+echo ""
+echo "== node: Claude Code's own prompt on the card -- a plan's text, an Approve per mode and Keep planning, each greyed with core's why; the tab's dialog stays up, says so (behavioral, runs the shipped renderNative) =="
+node "$DIR/native-card.test.js" || fail=1
 echo ""
 echo "== node: tile presses in a real browser (skips without Playwright) =="
 node "$DIR/tile-press.browser.test.js" || fail=1
@@ -309,6 +315,9 @@ HOME="$(mktemp -d)" lua "$DIR/commits-refresh.test.lua" || fail=1
 echo ""
 echo "== lua: Shepherd answers -- a held question answered from the card (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/ask.test.lua" || fail=1
+echo ""
+echo "== lua: Claude Code's own prompts and plans answered on the card -- a file bound to the nonce on disk, never keystrokes (behavioral, stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/native.test.lua" || fail=1
 echo ""
 echo "== lua+sh: a session's files are reaped by BOTH removers, parked and torn ones too (behavioral) =="
 HOME="$(mktemp -d)" lua "$DIR/reap-session-files.test.lua" || fail=1

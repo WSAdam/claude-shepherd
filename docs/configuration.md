@@ -34,8 +34,8 @@ form-managed block is dropped on Save. Its tabs:
 - **General**: launch Shepherd at login; tile cleanup (`prune.hours`, `cleanup.idleHours`).
 - **Appearance**: the layout, themes, colours, font, sizing, and the detail-panel switches
   ([Make it yours](customizing.md)).
-- **Approvals**: **Headless approvals** and the gated tools, **Answer questions in Shepherd**, the
-  advanced gate settings, the policies (approve repeats, allow/deny patterns), and the
+- **Approvals**: **Headless approvals** and the gated tools, **Answer questions in Shepherd**,
+  **Answer Claude Code's own prompts in Shepherd** (off by default), the advanced gate settings, the policies (approve repeats, allow/deny patterns), and the
   **Always ask** commands with your own additions
   ([Approvals and policies](approvals-and-policies.md)).
 - **Automation**: escalation, the fleet idle alert, graceful drain, respawn,
@@ -54,7 +54,7 @@ File-only switches include, among others: `providers` and `spawn.provider`
 `gate.fence`, `lease.*`,
 `coach.*`, `radar.*`, `schedLock.*`, `timeLost.*`, `score.weights`,
 `subagents.*`, `status.resumeSlack`, `autoContinue.backoff.*`, `fleet.enabled`, `commits.*`,
-`usage.limitAlerts.*`, `ask.waitSeconds`, `ask.awayIdleSeconds`, `tabless.autoEndMinutes`, `escalation.hung`, `search.*`,
+`usage.limitAlerts.*`, `ask.waitSeconds`, `ask.awayIdleSeconds`, `native.waitSeconds`, `tabless.autoEndMinutes`, `escalation.hung`, `search.*`,
 `worklist.*`, `decisions.*`, `notifications.days`,
 `context.autoCompactFraction`, `stopGuards.*`, `alerts.onScreen` and
 `alerts.voiceEvents`, and the `keystrokes`, `tabBridge` and `stacks` sections.
@@ -68,7 +68,7 @@ The panel re-reads the file within about a second (except `hotkeys`, which need 
 
 | Section | What it controls | Reference |
 |---------|------------------|-----------|
-| `gate`, `policies`, `ask`, `stopGuards` | Gated tools, the worktree fence, auto-allow/deny, always-ask commands, held questions, the three Stop guards (questions asked in prose, "done" checked against the diff, the finished-unit merge reminder) | [Approvals and policies](approvals-and-policies.md) |
+| `gate`, `policies`, `ask`, `native`, `stopGuards` | Gated tools, the worktree fence, auto-allow/deny, always-ask commands, held questions, Claude Code's own prompts and plans answered on the card, the three Stop guards (questions asked in prose, "done" checked against the diff, the finished-unit merge reminder) | [Approvals and policies](approvals-and-policies.md) |
 | `merge`, `verify`, `fleet`, `radar`, `tabBridge` | Ready to merge, merge gates, the merge checker, batches, the overlap radar, the tab bridge | [Merging and batches](merging-and-batches.md) |
 | `coach` | The coach | [Automation](automation.md) |
 | `respawn`, `autoContinue`, `resume`, `drain`, `prune`, `cleanup`, `tabless` | Recovery, resuming at a usage limit's reset, and cleanup | [Automation](automation.md), [Controls](controls.md#sessions-with-no-tab) |
@@ -105,6 +105,8 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `policies.alwaysAsk.patterns` | `[]` (the built-ins always apply) | | [Always-ask commands](approvals-and-policies.md#always-ask-commands) |
 | `ask.waitSeconds` | `120` (at most 3600) | | [Answer questions from Shepherd](approvals-and-policies.md#answer-questions-from-shepherd) |
 | `ask.awayIdleSeconds` | `120` (30 to 3600) | | [Answer questions from Shepherd](approvals-and-policies.md#answer-questions-from-shepherd) |
+| `native.enabled` | `false` | `false` | [Prompts and plans answered on the card](approvals-and-policies.md#prompts-and-plans-answered-on-the-card) |
+| `native.waitSeconds` | `3600` (at most 3600) | | [Prompts and plans answered on the card](approvals-and-policies.md#prompts-and-plans-answered-on-the-card) |
 | `stopGuards.question` | `false` | `true` | [Questions asked in prose come back](approvals-and-policies.md#questions-asked-in-prose-come-back) |
 | `stopGuards.fakeDone` | `false` | `true` | ["Done" is checked against the diff](approvals-and-policies.md#done-is-checked-against-the-diff) |
 | `stopGuards.unfinished` | `false` | `true` | [Finished units get a merge reminder](approvals-and-policies.md#finished-units-get-a-merge-reminder) |
@@ -163,6 +165,7 @@ Everything lives under `~/.claude/`:
 | `cc-reqs.json` | [Requirement ids](merging-and-batches.md#requirement-ids-and-the-merge-receipt): each repo's `REQ-NNN` list (Shepherd is its only writer) |
 | `cc-compare.json` | The [Compare tab](fleet.md#compare-tab): the GitHub users you compare with, and what its daily checks found (created when you first open the tab) |
 | `cc-ask/` | Answers to held questions (the question itself is in the session's status file) |
+| `cc-native/` | Answers to Claude Code's own prompts and plans [held for the card](approvals-and-policies.md#prompts-and-plans-answered-on-the-card), one `<key>.<nonce>.answer` per prompt (the prompt itself is in the session's status file) |
 | `cc-decide/`, `cc-decide.sh` | Left by the decisions inbox, removed 2026-11-19: nothing reads them; `--purge` deletes them |
 | `cc-guard/` | The Stop guards' once-markers: a turn [sent back for asking in prose](approvals-and-policies.md#questions-asked-in-prose-come-back) is marked here, so it is sent back once, and so is the commit a [finished unit was reminded](approvals-and-policies.md#finished-units-get-a-merge-reminder) about, or [sent back for its diff](approvals-and-policies.md#done-is-checked-against-the-diff) |
 | `cc-hold/` | Left by the hands-off hold and ❄ Freeze, removed 2026-11-19: nothing reads it; `--purge` deletes it |
@@ -217,6 +220,7 @@ For the hook scripts (and the test suite):
 | `CC_GATE_TIMEOUT` | `120` | Seconds the gate waits before stepping aside |
 | `CC_PANEL_MAX_AGE` | `5` | How old the panel heartbeat may be before the gate and the question hook treat the panel as gone |
 | `CC_ASK_WAIT` | from `ask.waitSeconds` (120) | Seconds a held question waits before going back to the tab (1–3600) |
+| `CC_NATIVE_WAIT` | from `native.waitSeconds` (3600) | Seconds `cc-native.sh` waits beside the tab's dialog for an answer from the card (1–3600) |
 | `CC_STATUS_DIR` | `~/.claude/cc-status` | Where the status files go ([Development](development.md#test-it-without-claude)) |
 | `CC_STATUS_DEBUG` | unset | Any value appends raw hook input to `cc-status/.debug.log` (so does a `cc-status/.debug-hooks` file) |
 

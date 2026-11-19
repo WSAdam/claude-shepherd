@@ -139,6 +139,8 @@ the fleet idle alert; every other automatic behaviour here waits for its switch.
   wait for your Approve or Deny in the panel, with no window switching.
 - [**The change, on the approval card**](docs/fleet.md#the-detail-panel): an Edit or Write shows the
   lines it takes out and puts in under Wants, so you see what Approve allows.
+- [**Prompts and plans answered on the card**](docs/approvals-and-policies.md#prompts-and-plans-answered-on-the-card):
+  switched on, Claude Code's own permission prompt is answered from the card, and a plan is approved into Auto, Accept edits or Ask before edits.
 - [**Always-ask commands**](docs/approvals-and-policies.md#always-ask-commands): `git push`,
   `rm -rf`, history rewrites and publish always wait for your click; no policy passes them.
 - [**Worktree fence**](docs/approvals-and-policies.md#worktree-fence): a session can't edit another

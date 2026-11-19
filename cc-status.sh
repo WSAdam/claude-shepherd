@@ -149,6 +149,7 @@ PENDING_TOOL=""
 PENDING_MSG=""
 ASK_JSON=""
 CHANGE_JSON=""     # an Edit / Write / MultiEdit's capped change (cc_pending_change), for the card's diff
+PLAN_JSON=""       # an ExitPlanMode's capped plan (cc_pending_plan), for the card that approves it (2026-11-19)
 
 case "$EVENT" in
   sessionstart)
@@ -201,6 +202,8 @@ case "$EVENT" in
     [ -n "$PENDING_MSG" ] || PENDING_MSG="$(summarize_tool "$INPUT" "$PENDING_TOOL")"
     # 2026-11-19 (round 4 #3): the change itself, capped, so the card can show what Approve allows
     case "$PENDING_TOOL" in Edit|Write|MultiEdit) CHANGE_JSON="$(cc_pending_change "$INPUT")" ;; esac
+    # 2026-11-19 (native prompts from the card): a plan is approved there into a mode -- show the plan
+    [ "$PENDING_TOOL" = "ExitPlanMode" ] && PLAN_JSON="$(cc_pending_plan "$INPUT")"
     ;;
   notification)
     NTYPE="$(cc_get "$INPUT" '.notification_type')"
@@ -446,6 +449,10 @@ if [ -n "$SET_PENDING" ]; then
   # ...and an Edit / Write / MultiEdit's change (cc_pending_change), for the card's diff
   if [ -n "${CHANGE_JSON:-}" ]; then
     PATCH="$(printf '%s' "$PATCH" | jq -c --argjson ch "$CHANGE_JSON" '.pending.change = $ch')"
+  fi
+  # ...and an ExitPlanMode's plan (cc_pending_plan), for the card that approves it (2026-11-19)
+  if [ -n "${PLAN_JSON:-}" ]; then
+    PATCH="$(printf '%s' "$PATCH" | jq -c --argjson pl "$PLAN_JSON" '.pending.plan = $pl')"
   fi
 fi
 

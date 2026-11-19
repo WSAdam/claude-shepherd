@@ -236,6 +236,20 @@ cc_pending_change() {
       else empty end' 2>/dev/null || true
 }
 
+# 2026-11-19 (native prompts from the card): an ExitPlanMode's plan, capped, for the card that approves
+# it into a mode (pending.plan): {text, cut}. CC_PLAN_CAP characters (default 8000). Nothing for any
+# other tool, or a plan that is empty.
+# Usage: PLAN_JSON="$(cc_pending_plan "$INPUT")"
+cc_pending_plan() {
+  cc_have_jq || return 0
+  local cap="${CC_PLAN_CAP:-8000}"
+  case "$cap" in ''|*[!0-9]*) cap=8000 ;; esac
+  printf '%s' "$1" | jq -c --argjson cap "$cap" '
+    select(.tool_name == "ExitPlanMode") | (.tool_input.plan // "") as $p
+    | select(($p | type) == "string" and $p != "")
+    | {text: $p[0:$cap], cut: (($p | length) > $cap)}' 2>/dev/null || true
+}
+
 # Escape a string so it is safe to embed BETWEEN double quotes in a JSON literal.
 # Used by the jq-absent fallback path (cc-status.sh) so a cwd/name containing a
 # double-quote, backslash, control char, or newline still produces valid JSON.
@@ -341,6 +355,10 @@ CC_MERGE_DIR="${CC_MERGE_DIR:-${HOME}/.claude/cc-merge}"
 # Adam's answers to a held AskUserQuestion (cc-ask.sh), per session key. Default MUST match
 # the dashboard's FX.ASK_DIR.
 CC_ASK_DIR="${CC_ASK_DIR:-${HOME}/.claude/cc-ask}"
+# Adam's answers to Claude Code's own permission prompts and plans, held beside the tab's dialog
+# (cc-native.sh, 2026-11-19): <key>.<nonce>.answer, one per prompt, since two hooks of one session
+# can wait at once. Default MUST match the dashboard's FX.NATIVE_DIR.
+CC_NATIVE_DIR="${CC_NATIVE_DIR:-${HOME}/.claude/cc-native}"
 # The session mailbox (build program unit 11a, 2026-09-29): a folder per session of the messages
 # Shepherd left it (FX.mailboxSend). Default MUST match the dashboard's FX.INBOX_DIR.
 CC_INBOX_DIR="${CC_INBOX_DIR:-${HOME}/.claude/cc-inbox}"
@@ -694,7 +712,9 @@ cc_remove() {
     rm -f "$inbox"/* "$inbox"/.[!.]* 2>/dev/null
     rmdir "$inbox" 2>/dev/null
     # the Stop guards' once-markers (2026-10-02): "<key>." never matches another key's ("k9." vs "k90.")
-    rm -f "$CC_GUARD_DIR/$1".* 2>/dev/null ;;
+    rm -f "$CC_GUARD_DIR/$1".* 2>/dev/null
+    # answers to Claude Code's own prompts (cc-native.sh, 2026-11-19): every nonce's, claims and temps
+    rm -f "$CC_NATIVE_DIR/$1".* 2>/dev/null ;;
   esac
   # Worktree leases are per main checkout: only the files nothing can use (2026-09-29).
   cc_lease_prune

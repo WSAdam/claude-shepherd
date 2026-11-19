@@ -3238,8 +3238,13 @@ do
   check("deny note: Enter in the input denies with that reason",
         src:find("function onDenyNoteKey(e){", 1, true) ~= nil
         and src:find('onkeydown="onDenyNoteKey(event)"', 1, true) ~= nil)
-  check("deny note: the input shows only while a LOCAL gate is waiting (the one path that can carry it)",
-        src:find('dnote.style.display = (gateWait && !remote) ? "" : "none";', 1, true) ~= nil)
+  -- 2026-11-19 REQUIREMENT CHANGE: a second local path carries the note -- Claude Code's own prompt held
+  -- for the card by cc-native.sh (its answer file has a note field) -- so the input shows for that too.
+  -- Still never for a keystroke deny or a remote one, which have nowhere to put it.
+  check("deny note: the input shows only while a LOCAL headless deny can carry it (an armed gate, or a held native prompt)",
+        src:find("var noteOn = (gateWait || natHeld) && !remote;", 1, true) ~= nil
+        and src:find('dnote.style.display = noteOn ? "" : "none";', 1, true) ~= nil
+        and src:find("var natHeld = !remote && !!(it.nativeHeld && it.nativeView);", 1, true) ~= nil)
   check("deny note: a note typed for one session never follows the selection to another",
         src:find('var dnSel = document.getElementById("deny-note"); if(dnSel) dnSel.value = "";', 1, true) ~= nil)
 
@@ -5803,6 +5808,59 @@ do
   check("main green after merge: FX.mainGreenAfterMerge asks core and honours merge.mainGreenAfterMerge",
         src:find("core.mainGreenAfterMerge(r, post,", 1, true) ~= nil
         and src:find('"merge.mainGreenAfterMerge", true', 1, true) ~= nil)
+end
+
+-- ---- native prompts from the card (2026-11-19) ----
+-- Adam's call (2026-11-19): Claude Code's own permission prompt -- and a plan's ExitPlanMode -- answered
+-- on the card through cc-native.sh, switched off by default. The answer is a file bound to the nonce
+-- READ FROM DISK, written only after core.nativeAnswerAllowed (the one place Adam's hard rules go).
+do
+  local function slurp(name)
+    local f = io.open(ROOT .. name, "r")
+    local s = f and f:read("*a") or ""
+    if f then f:close() end
+    return s
+  end
+  local src, hook = slurp("claude-dashboard.lua"), slurp("cc-native.sh")
+  local fn = src:match("function FX%.answerNative%(it, verdict, opts%)(.-)\nend\n") or ""
+  local disk, allowed, write = fn:find("FX.nativeNonceOnDisk(key)", 1, true), fn:find("core.nativeAnswerAllowed(", 1, true),
+    fn:find("FX.writeFileAtomic(FX.NATIVE_DIR", 1, true)
+  check("native: FX.answerNative reads the nonce from disk, asks core.nativeAnswerAllowed, THEN writes",
+        disk ~= nil and allowed ~= nil and write ~= nil and disk < allowed and allowed < write)
+  check("native: ...asking with the nonce it read from disk", fn:find("nonce = nonce", 1, true) ~= nil)
+  check("native: ...the answer file is per nonce (<key>.<nonce>.answer)",
+        fn:find('FX.NATIVE_DIR .. "/" .. key .. "." .. nonce .. ".answer"', 1, true) ~= nil)
+  check("native: ...it toasts through FX.alert that the tab's dialog stays up", fn:find("FX.alert(", 1, true) ~= nil
+        and fn:find("the tab's own dialog stays on screen: ignore it", 1, true) ~= nil and fn:find("hs.alert", 1, true) == nil)
+  check("native: ...and ledgers native_answer", fn:find('type = "native_answer"', 1, true) ~= nil)
+  local asks, nat, needs = src:find("FX.annotateAsks(list, bannerOn)", 1, true), src:find("FX.annotateNative(list)", 1, true),
+    src:find("  FX.annotateNeedsYou(list)", 1, true)
+  check("native: the tick stamps held prompts after the asks and before the needs-you verdict",
+        asks ~= nil and nat ~= nil and needs ~= nil and asks < nat and nat < needs)
+  check("native: the hook's dir and the panel's agree", src:find('FX.NATIVE_DIR = os.getenv("CC_NATIVE_DIR") or ((os.getenv("HOME") or "") .. "/.claude/cc-native")', 1, true) ~= nil
+        and slurp("cc-lib.sh"):find('CC_NATIVE_DIR="${CC_NATIVE_DIR:-${HOME}/.claude/cc-native}"', 1, true) ~= nil)
+  -- the panel
+  check("native: the detail panel has its box, after the question's", src:find('<div id="d-ask"></div>\n      <div id="d-native"></div>', 1, true) ~= nil)
+  check("native: renderDetail draws it", src:find("      renderNative(it);", 1, true) ~= nil)
+  check("native: a held prompt's Approve is greyed with core's why (a plan needs its mode)",
+        src:find("natHeld && st !== \"error\" && !it.nativeView.allow.ok", 1, true) ~= nil)
+  check("native: ...and the shared-window lock lets a held prompt's Approve / Deny through",
+        src:find("(shared && !gateWait && !natHeld)", 1, true) ~= nil)
+  check("native: the reason beside Deny goes with a held prompt's Deny too",
+        src:find("var noteOn = (gateWait || natHeld) && !remote;", 1, true) ~= nil)
+  check("native: the card's line says it is answered here", src:find("meta = it.nativeView.line;", 1, true) ~= nil)
+  -- Settings > Approvals: off by default, and the hook and the form agree on it
+  check("native default: the hook stays out of the way unless switched on",
+        hook:find([[[ "$(cc_config '.native.enabled' 'false')" = "true" ] || exit 0]], 1, true) ~= nil)
+  check("native default: ...the Settings checkbox sits next to Answer questions in Shepherd",
+        (src:find('id="s-ask-en"', 1, true) or math.huge) < (src:find('id="s-native-en"', 1, true) or 0))
+  check("native default: ...shows the same default, so a Save can't flip it",
+        src:find('ck("s-native-en",  cv(cfg,"native.enabled",false))', 1, true) ~= nil
+        and src:find('native: { enabled: ck("s-native-en") }', 1, true) ~= nil)
+  local okd, defaults = pcall(core.json.decode, slurp("defaults/cc-config.json"))
+  check("native default: a fresh install ships it switched off", okd and type(defaults) == "table"
+        and type(defaults.native) == "table" and defaults.native.enabled == false)
+  check("native: uninstall --purge knows cc-native", slurp("uninstall.sh"):find(" cc-native ", 1, true) ~= nil)
 end
 
 print(string.format("-- ui.test.lua: %d run, %d failed --", run, failed))

@@ -43,6 +43,9 @@ local function newRecorder()
     writeImageTemp  = function(b64) rec("writeImageTemp", b64); return r._imagePath end,
     writeDecision   = function(key, value, note) rec("writeDecision", key, value, note) end,
     answerAsk       = function(key, payload) rec("answerAsk", key, payload); return true end,
+    -- 2026-11-19: Claude Code's own prompt answered from the card (cc-native.sh); _nativeResult = false
+    -- stands in for FX refusing it (core.nativeAnswerAllowed said no, or the write failed)
+    answerNative    = function(item, verdict, opts) rec("answerNative", (item or {}).key, verdict, opts); return r._nativeResult ~= false end,
     spawnSession    = function(editor, project, task) rec("spawnSession", editor, { project = project, task = task }) end,
     readDir         = function() return {} end,
     readFile        = function() return nil end,

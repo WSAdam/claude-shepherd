@@ -289,7 +289,7 @@ function M.handleAction(fx, item, action, text)
   -- a window it didn't close. Jump (focus, and answer's jump fallback) and headless
   -- actions (the gate's decision file) still go through.
   if M.keystrokeBlocked(item) and action ~= "focus" and action ~= "answer"
-     and not M.actionIsHeadless(item, action) then
+     and not M.actionIsHeadless(item, action, fx.now and fx.now() or nil) then
     -- 2026-09-11: Close has a keystroke-free route -- the companion extension in that
     -- window closes exactly this session's tab (by name, only on a single match). The
     -- card goes when the bridge confirms (FX), so nothing else happens here.
@@ -312,6 +312,17 @@ function M.handleAction(fx, item, action, text)
   if (action == "approve" or action == "deny") and item.gate ~= "waiting" and M.askHeld(item, fx.now and fx.now() or nil) then
     if fx.refuseAsk then fx.refuseAsk(item, action) end
     return nil
+  end
+  -- 2026-11-19: Claude Code's own prompt held for the card (cc-native.sh) -- Approve / Deny write an
+  -- answer file bound to the hook's nonce, never keystrokes (so a shared window takes them too).
+  -- A plan's Approve carries the mode its button chose (text); Deny carries its note. Whether the card
+  -- may give that answer is core.nativeAnswerAllowed's call, which FX.answerNative asks before writing.
+  if (action == "approve" or action == "deny") and M.nativeHeld(item, fx.now and fx.now() or nil) then
+    if not fx.answerNative then return nil end
+    local t = (type(text) == "string" and text:match("%S")) and text or nil
+    local opts = (action == "approve") and { mode = t } or { note = t }
+    if fx.answerNative(item, action == "approve" and "allow" or "deny", opts) == false then return nil end
+    return action
   end
   if action == "focus" then
     -- A jump that landed marks the instance seen: a finished one stops leading its
@@ -548,6 +559,128 @@ function M.askReleaseNote(text)
   local picked = math.max(0, math.floor(n.picked))
   if picked == 0 then return "nothing picked" end
   return picked .. " picked, Submit was " .. (n.submitOn == true and "on" or "off")
+end
+
+-- ---- native prompts from the card (2026-11-19) ------------------------------------------
+-- Adam's call (2026-11-19): answer Claude Code's OWN permission prompt -- and a plan's ExitPlanMode --
+-- from the card, switched off by default (native.enabled). cc-native.sh (PermissionRequest) waits
+-- BESIDE the tab's dialog and publishes native_nonce + native_until + native_tool on the status file
+-- (cc-status.sh publishes the prompt itself as pending); Shepherd answers through
+-- <NATIVE_DIR>/<key>.<nonce>.answer, bound to the nonce read from disk (FX.answerNative). A plan's
+-- bare allow is ignored by Claude Code, so its Approve carries the mode the session goes on in.
+M.NATIVE_PLAN_TOOL = "ExitPlanMode"
+-- What a plan's Approve buttons offer, in order. KEEP IN SYNC with cc-native.sh's decide().
+M.NATIVE_PLAN_MODES = {
+  { mode = "auto", label = "Auto" },
+  { mode = "acceptEdits", label = "Accept edits" },
+  { mode = "default", label = "Ask before edits" },
+}
+M.NATIVE_NOTE_MAX = 500   -- the reason typed beside Deny (the hook caps it the same)
+
+-- Is cc-native.sh waiting on this card's prompt? Only while the card is AT that prompt: status
+-- approval with a pending for the tool the hook holds (a pending for another tool is a newer prompt
+-- whose hook hasn't armed yet), no armed gate (the gate owns its card) and the hold not run out.
+function M.nativeHeld(item, now)
+  if type(item) ~= "table" or item.remote then return false end
+  if type(item.native_nonce) ~= "string" or item.native_nonce == "" then return false end
+  if item.status ~= "approval" or item.gate == "waiting" then return false end
+  local p = type(item.pending) == "table" and item.pending or nil
+  if not p or type(p.tool) ~= "string" or p.tool == "" then return false end
+  if item.native_tool ~= nil and item.native_tool ~= p.tool then return false end
+  local u = tonumber(item.native_until)
+  return u ~= nil and (tonumber(now) or os.time()) < u
+end
+
+function M.nativeIsPlan(item)
+  local p = type(item) == "table" and type(item.pending) == "table" and item.pending or nil
+  return p ~= nil and p.tool == M.NATIVE_PLAN_TOOL
+end
+
+-- The NATIVE_PLAN_MODES entry for `mode`, or nil when the card doesn't offer it.
+function M.nativePlanMode(mode)
+  for _, m in ipairs(M.NATIVE_PLAN_MODES) do if m.mode == mode then return m end end
+  return nil
+end
+
+-- THE one place that decides whether the card may give this answer to a held prompt: true, or false
+-- + why. The panel greys a button with that why (core.nativeView, stamped every tick) and
+-- FX.answerNative asks again, with the nonce read FROM DISK, right before it writes the answer.
+-- opts = { mode = a plan's mode, note = Deny's reason, nonce = the nonce on disk, now }.
+-- Today it checks only that the answer is valid: the hook still holds the prompt, the nonce is the
+-- one the card showed, Claude Code takes the verdict, and a plan's Approve names a mode it offers.
+function M.nativeAnswerAllowed(it, verdict, opts)
+  opts = type(opts) == "table" and opts or {}
+  if not M.nativeHeld(it, opts.now) then
+    return false, "that prompt isn't waiting in Shepherd any more -- answer it in its tab"
+  end
+  if opts.nonce ~= nil and opts.nonce ~= it.native_nonce then
+    return false, "that prompt changed since the card showed it -- look at it again"
+  end
+  if verdict ~= "allow" and verdict ~= "deny" then
+    return false, "not an answer Claude Code takes: " .. tostring(verdict)
+  end
+  if verdict == "allow" and M.nativeIsPlan(it) and not M.nativePlanMode(opts.mode) then
+    return false, "pick how it carries on: Auto, Accept edits or Ask before edits"
+  end
+  -- ADAM'S HARD RULES GO HERE (2026-11-19: he adds them in a follow-up) -- what may never be answered
+  -- from the card, whatever the verdict. Each one returns false + the why the card shows on the
+  -- greyed button. Nothing else decides this: the panel, Approve all, the hotkey and FX all come here.
+  return true
+end
+
+-- The answer file's body: { nonce, verdict = "allow"|"deny", mode? (a plan's allow), note? (a deny's
+-- reason, trimmed, capped at NATIVE_NOTE_MAX bytes on a character boundary) }, or nil + why.
+function M.nativeAnswerBody(nonce, verdict, opts)
+  opts = type(opts) == "table" and opts or {}
+  if type(nonce) ~= "string" or nonce == "" then return nil, "no nonce" end
+  if verdict ~= "allow" and verdict ~= "deny" then return nil, "not an answer Claude Code takes: " .. tostring(verdict) end
+  local body = { nonce = nonce, verdict = verdict }
+  if verdict == "allow" and opts.mode ~= nil and opts.mode ~= "" then
+    if not M.nativePlanMode(opts.mode) then return nil, "not a mode the card offers: " .. tostring(opts.mode) end
+    body.mode = opts.mode
+  end
+  if verdict == "deny" and type(opts.note) == "string" then
+    local note = opts.note:gsub("^%s+", ""):gsub("%s+$", "")
+    if #note > M.NATIVE_NOTE_MAX then
+      local cut = M.NATIVE_NOTE_MAX
+      while cut > 0 do   -- back off over UTF-8 continuation bytes so no character is split
+        local c = note:byte(cut + 1)
+        if c and c >= 0x80 and c < 0xC0 then cut = cut - 1 else break end
+      end
+      note = note:sub(1, cut)
+    end
+    if note ~= "" then body.note = note end
+  end
+  return body
+end
+
+-- What the card shows for a held prompt, or nil: { tool, plan, line, allow = {ok, why}, deny = {ok,
+-- why}, modes = { {mode, label, ok, why}... } (a plan), planText, planCut }. Every button's verdict
+-- is core.nativeAnswerAllowed's, so the panel greys exactly what FX would refuse, with its why.
+function M.nativeView(it, now)
+  if not M.nativeHeld(it, now) then return nil end
+  local p = it.pending
+  local function verdictOf(verdict, mode)
+    local ok, why = M.nativeAnswerAllowed(it, verdict, { now = now, mode = mode })
+    return { ok = ok == true, why = (not ok) and why or nil }
+  end
+  local plan = M.nativeIsPlan(it)
+  local v = { tool = p.tool, plan = plan, allow = verdictOf("allow"), deny = verdictOf("deny") }
+  if plan then
+    v.modes = {}
+    for _, m in ipairs(M.NATIVE_PLAN_MODES) do
+      local e = verdictOf("allow", m.mode)
+      e.mode, e.label = m.mode, m.label
+      v.modes[#v.modes + 1] = e
+    end
+    local pt = type(p.plan) == "table" and p.plan or nil
+    v.planText = pt and type(pt.text) == "string" and pt.text or nil
+    v.planCut = (pt and pt.cut == true) or nil
+    v.line = "📋 a plan to approve -- pick how it carries on, on the card"
+  else
+    v.line = "wants: " .. tostring(p.summary or p.tool) .. " -- answer it on the card"
+  end
+  return v
 end
 
 -- Is Adam away from the Mac? s = { idle = seconds since the last keyboard/mouse input,
@@ -1700,7 +1833,8 @@ function M.needsYouKind(it, now)
     -- 2026-10-13 REQUIREMENT CHANGE (Adam: "again, heads-up should have been a needs you here"):
     -- Claude Code's own prompt never lapses either -- an always-ask `git push` handed to it sat
     -- waiting on him as a heads-up. Like a question, it needs him; the affordance is the tab.
-    if it.gate ~= "waiting" and M.keystrokeBlocked(it) then
+    -- 2026-11-19: ...unless cc-native.sh holds it for the card, where Approve / Deny are a file
+    if it.gate ~= "waiting" and M.keystrokeBlocked(it) and not (it.nativeHeld or M.nativeHeld(it, now)) then
       return "needs", "approval", "answer it in its own tab -- its window hosts other sessions"
     end
     return "needs", "approval"
@@ -6631,6 +6765,9 @@ function M.selectActionable(list, action, opts)
   for _, it in ipairs(list or {}) do
     if it.key and not it.stale
        and not ((action == "approve" or action == "deny") and it.askHeld)   -- answered with its own buttons
+       -- 2026-11-19: a prompt cc-native.sh holds counts only when the card may answer it as it stands
+       -- (a plan needs its mode chosen on the card): core.nativeAnswerAllowed decides, as FX will
+       and not (action == "approve" and it.nativeHeld and not M.nativeAnswerAllowed(it, "allow", {}))
        -- 2026-10-13: a window that hosts other sessions takes headless actions only (handleAction
        -- refuses the rest), so "Approve all (1)" no longer counts a prompt it can't press
        and not (M.keystrokeBlocked(it) and not M.actionIsHeadless(it, action))
@@ -6659,6 +6796,8 @@ function M.actionIsHeadless(item, action, now)
   if not item then return false end
   if item.remote then return true end  -- bridge tiles never focus a local window
   if action == "answer" and M.askHeld(item, now) then return true end   -- cc-ask.sh: a file, no window
+  -- 2026-11-19: cc-native.sh holds Claude Code's own prompt -- Approve / Deny are a file, no window
+  if (action == "approve" or action == "deny") and M.nativeHeld(item, now) then return true end
   if item.editor == "kitty" then
     if action == "focus" then return false end
     if action == "answer" and (M.askIsMulti(item) or M.askIsMultiQuestion(item)) then return false end
@@ -11433,6 +11572,8 @@ M.SETTINGS_KEEP_SUBKEYS = {
   insights = { "hostPressure" },
   -- 2026-09-18: Settings > Approvals manages ask.enabled only; the hand-edited wait survives.
   ask = { "waitSeconds", "awayIdleSeconds", "_comment" },
+  -- 2026-11-19: Settings > Approvals manages native.enabled only; the hand-edited wait survives.
+  native = { "waitSeconds", "_comment" },
   -- 2026-09-28: the form rebuilds autoContinue from enabled/delaySeconds/maxAttempts; the
   -- back-off (startSeconds/maxSeconds) has no input.
   -- dryRun (2026-09-29): Settings sends the dry-run switches apart (core.applyDryRunFlags), so every
@@ -11545,7 +11686,8 @@ end
 -- positive, acceptable next to the old bare-"cc-" net. KEEP IN SYNC with SHIPPED's `hook`
 -- lines, which install.sh wires and uninstall.sh removes (tests/core.test.lua checks).
 -- (2026-11-19: cc-resume.sh went with resume at the limit reset; install.sh strips its old wiring.)
-M.OUR_HOOK_SCRIPTS = { "cc-status.sh", "cc-approve.sh", "cc-popup.sh", "cc-ask.sh", "cc-worktree-guard.sh" }
+-- 2026-11-19: cc-native.sh (Claude Code's own prompts and plans answered on the card) joined.
+M.OUR_HOOK_SCRIPTS = { "cc-status.sh", "cc-approve.sh", "cc-popup.sh", "cc-ask.sh", "cc-worktree-guard.sh", "cc-native.sh" }
 function M.mergeHooks(existing, template)
   existing = type(existing) == "table" and existing or {}
   local out = {}
@@ -11641,6 +11783,8 @@ M.HOOK_WIRING = {
   -- 2026-11-19 (round 4): `arg` is the argument the entry must carry -- an old cc-popup.sh entry
   -- without it read as wired
   { event = "PermissionRequest", script = "cc-popup.sh", arg = "approval" },
+  -- 2026-11-19: Claude Code's own prompts and plans answered on the card (off until native.enabled)
+  { event = "PermissionRequest", script = "cc-native.sh" },
   { event = "Notification", script = "cc-status.sh" },
   { event = "Notification", script = "cc-popup.sh", arg = "approval" },
   { event = "Stop", script = "cc-status.sh" },
@@ -22050,6 +22194,10 @@ M.FEATURES = {
   { key = "changediff", cat = "Control", new = true, title = "The change, on the approval card",
     what = "When a session asks to Edit, Write or MultiEdit a file, the detail panel shows the change under Wants: the lines it takes out and puts in, every line as plain text, capped at 14 lines with a scroll bar (a long change says it isn't all shown). A MultiEdit shows each edit under its own heading.",
     why = "Approve allows exactly that text -- now you see it before you click, not just the file's path." },
+  -- 2026-11-19: Adam's call -- built switched off (native.enabled); his hard rules come next
+  { key = "nativeprompts", cat = "Control", new = true, title = "Prompts and plans answered on the card",
+    what = "Switched on in Settings > Approvals, Claude Code's own permission prompt waits on the card as well as in the tab: Approve and Deny (with a reason) answer it from Shepherd, even in a VS Code window shared with other sessions. A plan shows its text and three Approve buttons -- Auto, Accept edits, Ask before edits -- plus Keep planning. The tab's dialog stays up after you answer on the card; ignore it. Off by default.",
+    why = "The prompt you'd otherwise hunt for a tab to answer is answered where you already are -- and a plan is approved into the mode you choose." },
   { key = "alwaysask", cat = "Control", new = true, title = "Always-ask commands",
     what = "git push, rm -rf, history rewrites (reset --hard, clean -f, branch -D, worktree remove --force, checkout -- .), any publish, gh release create, gh pr merge and a Cloudflare production deploy (wrangler deploy, through npx or pnpm dlx too, and npm run deploy) wait for your click on the card, even with the gate off, and no auto-allow or repeat approval can pass them. With Shepherd closed, Claude Code's own prompt asks instead. Add your own in Settings.",
     why = "The commands you can't take back never run on autopilot -- even inside cd x && ..., sh -c or sudo." },

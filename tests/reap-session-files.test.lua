@@ -46,7 +46,10 @@ local LIVE_LEASES = LEASE .. "/" .. (T .. "/repo"):gsub("[^A-Za-z0-9]", "-") .. 
 -- <key>.<guard> (question now; A2/A3 add theirs), so every "<key>." file there is the session's
 local GUARD = T .. "/cc-guard"
 -- 2026-11-19: the hands-off hold's cc-hold/ (2026-10-03) went with the hold -- REQUIREMENT CHANGE
-os.execute(('mkdir -p "%s" "%s" "%s" "%s/repo" "%s/k90" "%s" "%s" "%s"'):format(STATUS, MERGE, ASK, T, INBOX, NOTES, LEASE, GUARD))
+-- 2026-11-19: answers to Claude Code's own prompts (cc-native.sh) are per NONCE, <key>.<nonce>.answer,
+-- since two hooks of one session can wait at once -- so every "<key>." file there is the session's
+local NATIVE = T .. "/cc-native"
+os.execute(('mkdir -p "%s" "%s" "%s" "%s/repo" "%s/k90" "%s" "%s" "%s" "%s"'):format(STATUS, MERGE, ASK, T, INBOX, NOTES, LEASE, GUARD, NATIVE))
 local function write(path, s) local f = io.open(path, "w"); if f then f:write(s); f:close() end end
 local function exists(p) local h = io.open(p, "r"); if h then h:close(); return true end; return false end
 
@@ -90,6 +93,10 @@ local function plant()
   os.execute('touch -t 202601010000 "' .. LEASE .. '/-r-main.json.tmp.4242"')
   write(GUARD .. "/" .. KEY .. ".question", "1790000000.4242\n")
   write(GUARD .. "/" .. KEY .. ".fakeDone", "1790000000.4242\n")
+  write(NATIVE .. "/" .. KEY .. ".4242.1790000000.answer", '{"nonce":"4242.1790000000","verdict":"allow"}')
+  write(NATIVE .. "/" .. KEY .. ".4243.1790000001.answer", '{"nonce":"4243.1790000001","verdict":"deny"}')
+  write(NATIVE .. "/" .. KEY .. ".4242.1790000000.answer.claim.4242", '{"nonce":"4242.1790000000"}')
+  write(NATIVE .. "/" .. KEY .. ".4244.1790000002.answer.tmp.5150", '{"nonce":')
 end
 
 -- Every file above must be gone after a reap. Named for what it is, so a failure reads as
@@ -123,6 +130,10 @@ local TARGETS = {
   { "a torn write of a lease file",    LEASE .. "/-r-main.json.tmp.4242" },
   { "the question guard's once-marker", GUARD .. "/" .. KEY .. ".question" },
   { "any other Stop guard's once-marker", GUARD .. "/" .. KEY .. ".fakeDone" },
+  { "an answer to Claude Code's own prompt", NATIVE .. "/" .. KEY .. ".4242.1790000000.answer" },
+  { "a second prompt's answer (two hooks can wait at once)", NATIVE .. "/" .. KEY .. ".4243.1790000001.answer" },
+  { "a claimed prompt answer",          NATIVE .. "/" .. KEY .. ".4242.1790000000.answer.claim.4242" },
+  { "a torn prompt answer",             NATIVE .. "/" .. KEY .. ".4244.1790000002.answer.tmp.5150" },
 }
 -- (2026-11-19: what both removers kept -- an answered decision, a live process's hold and the fleet
 -- freeze -- went with the Inbox and the hands-off hold.)
@@ -134,6 +145,7 @@ local OTHER = {
   INBOX .. "/k90/1790000000-000001-ab12.msg",
   NOTES .. "/k90.due-at", NOTES .. "/k90.notes-asked",
   GUARD .. "/k90.question",
+  NATIVE .. "/k90.4242.1790000000.answer",
 }
 local function plantOther() for _, p in ipairs(OTHER) do write(p, "{}") end end
 
@@ -149,10 +161,10 @@ write(REAP_SH, ([[
   export CC_STATUS_DIR=%q CC_MERGE_DIR=%q CC_ASK_DIR=%q
   export CC_GATE_TOOLS_DIR=%q CC_APPROVED_DIR=%q CC_AUTOPILOT_DIR=%q
   export CC_POLICY_DIR=%q CC_POLICY_OVERRIDE_DIR=%q CC_AUTOMODEL_DIR=%q CC_INBOX_DIR=%q
-  export CC_NOTES_DIR=%q CC_LEASE_DIR=%q CC_GUARD_DIR=%q
+  export CC_NOTES_DIR=%q CC_LEASE_DIR=%q CC_GUARD_DIR=%q CC_NATIVE_DIR=%q
   . %q; cc_remove %s
 ]]):format(STATUS, MERGE, ASK, T .. "/gt", T .. "/ap", T .. "/au",
-           T .. "/po", T .. "/pov", T .. "/am", INBOX, NOTES, LEASE, GUARD, ROOT .. "cc-lib.sh", KEY))
+           T .. "/po", T .. "/pov", T .. "/am", INBOX, NOTES, LEASE, GUARD, NATIVE, ROOT .. "cc-lib.sh", KEY))
 os.execute(("bash %q >/dev/null 2>&1"):format(REAP_SH))
 for _, t in ipairs(TARGETS) do
   check("cc_remove drops " .. t[1], not exists(t[2]))
@@ -224,7 +236,7 @@ local ENV = { CC_STATUS_DIR = STATUS, CC_MERGE_DIR = MERGE, CC_ASK_DIR = ASK,
               CC_AUTOPILOT_DIR = T .. "/au", CC_POLICY_DIR = T .. "/po",
               CC_POLICY_OVERRIDE_DIR = T .. "/pov", CC_AUTOMODEL_DIR = T .. "/am",
               CC_INBOX_DIR = INBOX, CC_NOTES_DIR = NOTES,
-              CC_LEASE_DIR = LEASE, CC_GUARD_DIR = GUARD,
+              CC_LEASE_DIR = LEASE, CC_GUARD_DIR = GUARD, CC_NATIVE_DIR = NATIVE,
               CC_WORKLIST_FILE = T .. "/worklist.json", CC_LABELS_FILE = T .. "/labels.json",
               HOME = T }
 os.getenv = function(k) if ENV[k] ~= nil then return ENV[k] end; return realGetenv(k) end

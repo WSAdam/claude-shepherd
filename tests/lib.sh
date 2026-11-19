@@ -42,6 +42,9 @@ export CC_CROSS_DIR="${CC_CROSS_DIR:-$CC_TEST_ISOLATION/cc-cross}"
 # 2026-10-02: a Stop guard that blocks leaves a once-marker in ~/.claude/cc-guard, and a SessionEnd
 # (cc_remove) drops the session's; a suite's fake session must never write or drop a real one.
 export CC_GUARD_DIR="${CC_GUARD_DIR:-$CC_TEST_ISOLATION/cc-guard}"
+# 2026-11-19: a SessionEnd (cc_remove) drops the session's answers to Claude Code's own prompts in
+# ~/.claude/cc-native (cc-native.sh); a suite's fake session must never touch the real ones.
+export CC_NATIVE_DIR="${CC_NATIVE_DIR:-$CC_TEST_ISOLATION/cc-native}"
 
 # sysbin_without <outdir> <tool>... - mirror /usr/bin + /bin into <outdir> as symlinks,
 # leaving out the named tools, and echo <outdir>. Use it in place of a literal

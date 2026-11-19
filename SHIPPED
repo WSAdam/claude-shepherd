@@ -13,6 +13,7 @@ cc-lesson.sh          claude
 cc-run.sh             claude
 cc-ticket.sh          claude
 cc-ask.sh             claude hook
+cc-native.sh          claude hook
 cc-commits.sh         claude
 cc-worktree-guard.sh  claude hook
 cc-scrub.js           claude

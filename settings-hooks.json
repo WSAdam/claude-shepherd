@@ -27,7 +27,8 @@
     "PermissionRequest": [
       { "matcher": "", "hooks": [
         { "type": "command", "command": "bash \"$HOME/.claude/cc-status.sh\" permissionrequest" },
-        { "type": "command", "command": "bash \"$HOME/.claude/cc-popup.sh\" \"${CLAUDE_PROJECT_DIR:-$PWD}\" approval" }
+        { "type": "command", "command": "bash \"$HOME/.claude/cc-popup.sh\" \"${CLAUDE_PROJECT_DIR:-$PWD}\" approval" },
+        { "type": "command", "command": "bash \"$HOME/.claude/cc-native.sh\"", "timeout": 3630 }
       ] }
     ],
     "Notification": [

@@ -12,6 +12,7 @@ repo live in [CLAUDE.md](../CLAUDE.md) and [context.md](../context.md); the date
 Claude Code hooks ──► cc-status.sh ──► ~/.claude/cc-status/<session>.json ──► panel (Hammerspoon)
                   ├─► cc-approve.sh ◄── <session>.decision ◄──────────────────── Approve / Deny
                   ├─► cc-ask.sh     ◄── ~/.claude/cc-ask/<key>.answer ◄──────────── answer buttons
+                  ├─► cc-native.sh  ◄── ~/.claude/cc-native/<key>.<nonce>.answer ◄── Approve / Deny (when on)
                   └─► cc-popup.sh   (focus the editor on done / approval, when enabled)
 cc-merge.sh / cc-fleet.sh ◄──► ~/.claude/cc-merge/, ~/.claude/cc-fleet/ ◄──► Merge / Approve batch
 panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code extension) ──► .out/ ──► panel
@@ -23,6 +24,9 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
 - [cc-approve.sh](../cc-approve.sh) is the opt-in `PreToolUse` approval gate
   ([Approvals and policies](approvals-and-policies.md)).
 - [cc-ask.sh](../cc-ask.sh) holds an AskUserQuestion for the panel while Shepherd is running.
+- [cc-native.sh](../cc-native.sh) waits beside Claude Code's own permission dialog (`PermissionRequest`)
+  so the card can answer it, a plan's approval included, when `native.enabled` is on
+  ([Prompts and plans answered on the card](approvals-and-policies.md#prompts-and-plans-answered-on-the-card)).
 - [cc-popup.sh](../cc-popup.sh) focuses the detected editor when a session finishes or needs
   approval, if you turned that on.
 - [cc-merge.sh](../cc-merge.sh) and [cc-fleet.sh](../cc-fleet.sh) are the ready-to-merge and

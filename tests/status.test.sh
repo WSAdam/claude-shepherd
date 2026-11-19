@@ -177,6 +177,21 @@ ev permissionrequest "$(jq -nc --arg s "$CL" --arg c "$LONGC" '{session_id:$s, c
 assert_json "a long change is capped, and says it was cut" "$CLF" \
   '[(.pending.change.new | length) <= 4000, .pending.change.cut] | map(tostring) | join("|")' "true|true"
 assert_json "a Bash prompt carries no change" "$PF" '(.pending.change // "none")' "none"
+# 2026-11-19 (native prompts from the card): a plan's ExitPlanMode is approved from the card into a
+# mode, so the card shows the plan it approves -- a capped copy on pending.plan (CC_PLAN_CAP, 8000).
+PP="p2p"; PPF="$TMP/$PP.json"
+ev permissionrequest "$(jq -nc --arg s "$PP" '{session_id:$s, cwd:"/srv/web", tool_name:"ExitPlanMode",
+  tool_input:{plan:"# Plan\n1. write the failing test\n2. make it pass"}}')"
+assert_json "permissionrequest ExitPlanMode -> pending.plan carries the plan's text" "$PPF" \
+  '.pending.plan.text' "$(printf '# Plan\n1. write the failing test\n2. make it pass')"
+assert_json "...not cut" "$PPF" '.pending.plan.cut' "false"
+assert_json "...the summary stays the tool (the PostToolUse match reads it)" "$PPF" '.pending.summary' "ExitPlanMode"
+PL="p2pl"; PLF="$TMP/$PL.json"
+LONGP="$(head -c 12000 /dev/zero | tr '\0' 'p')"
+ev permissionrequest "$(jq -nc --arg s "$PL" --arg p "$LONGP" '{session_id:$s, cwd:"/srv/web", tool_name:"ExitPlanMode", tool_input:{plan:$p}}')"
+assert_json "a long plan is capped, and says it was cut" "$PLF" \
+  '[(.pending.plan.text | length) == 8000, .pending.plan.cut] | map(tostring) | join("|")' "true|true"
+assert_json "a Bash prompt carries no plan" "$PF" '(.pending.plan // "none")' "none"
 
 # generic notification still sets pending when none exists yet
 G="p3"; GCWD="/srv/x"; GF="$TMP/$G.json"

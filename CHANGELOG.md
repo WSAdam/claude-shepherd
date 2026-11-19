@@ -4,6 +4,22 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-11-19 — Claude Code's own prompts and plans, answered on the card (off by default)
+
+- New (Adam's call, built switched off): with **Answer Claude Code's own prompts in Shepherd** on
+  (Settings → Approvals, `native.enabled`), the `cc-native.sh` hook (`PermissionRequest`) waits
+  beside the tab's own permission dialog. The card's Approve and Deny (with its reason) answer it
+  through `~/.claude/cc-native/<key>.<nonce>.answer`, bound to the nonce on the status file. Nothing
+  is typed, so a shared VS Code window takes them too, and so do ⌘⌥A and Approve all.
+- A plan (`ExitPlanMode`) shows its text, capped, with **Approve · Auto / Accept edits / Ask before
+  edits** and **Keep planning**. Claude Code ignores a plan's bare allow, so the answer hands the
+  plan back as given with a `setMode` update.
+- The tab's dialog stays up after a card answer, and the toast says to ignore it. When the tab
+  answers first, the hook sees the tool's result in the transcript and lets go. It also lets go
+  for a newer prompt, a stopped Shepherd, or the wait (`native.waitSeconds`, 3600).
+- Every "may the card answer this?" decision is `core.nativeAnswerAllowed`, which checks validity
+  only for now. Adam's hard rules go there next.
+
 ## 2026-11-13 — Right-click → Clear status
 
 - New (Adam's ask): right-click a card → **Clear status (mark idle)** for a card that reads wrong. It

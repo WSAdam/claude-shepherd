@@ -390,13 +390,53 @@ directly. In the **VS Code extension** the picker is mouse-only, so a click **ju
 pick by hand. **Multi-select** questions, and asks with several questions, can't be driven by
 synthesized keys, so Shepherd jumps you to those regardless of editor.
 
+## Prompts and plans answered on the card
+
+**Off by default.** Switch it on in ⚙ Settings → Approvals → **"Answer Claude Code's own prompts in
+Shepherd"** (or `"native": { "enabled": true }` in `~/.claude/cc-config.json`). It needs the
+`cc-native.sh` hook from `make setup`.
+
+With it on and Shepherd running, Claude Code's **own** permission prompt (the dialog in the tab, not
+the [gate](#headless-approvals-the-gate)) can be answered from the card. The `cc-native.sh` hook
+(`PermissionRequest`) waits **beside** the tab's dialog. The dialog shows at once as usual, and
+whichever answers first decides:
+
+- **Approve** and **Deny** in the detail panel answer it from Shepherd, with no tab and no
+  keystrokes, so they work in a VS Code window shared with other sessions too. The reason typed
+  beside Deny goes to the session with the refusal. ⌘⌥A and **Approve all** answer a held prompt
+  the same way. The card reads *wants: … -- answer it on the card*.
+- **A plan** (`ExitPlanMode`) shows its text on the card, with three buttons that approve it into
+  the mode the session carries on in: **Auto**, **Accept edits** or **Ask before edits**. **Keep
+  planning** sends it back to planning, with the reason typed beside Deny. A bare Approve can't
+  approve a plan: Claude Code ignores an approval with no mode, so it is greyed out, and Approve
+  all doesn't count a plan.
+- **The tab's own dialog stays on screen** after you answer on the card. It is dead: ignore it.
+  The toast says so.
+- **Answering in the tab still works.** The hook watches the session's transcript and lets go
+  once the tool's result appears there. In VS Code that line lands only when the tool finishes,
+  so a long approved command keeps its buttons on the card until then. A card answer in the
+  meantime does nothing.
+- The hook also lets go when a newer prompt arrives, when Shepherd stops (its heartbeat 20 seconds
+  stale), and after `native.waitSeconds` (default 3600, at most 3600). It doesn't hold anything
+  while you're away from the Mac (`~/.claude/cc-ask/.away`), or for AskUserQuestion, which
+  [cc-ask.sh](#answer-questions-from-shepherd) holds.
+
+Your answer is `~/.claude/cc-native/<key>.<nonce>.answer`, one per prompt, since two hooks of one
+session can wait at once. Shepherd binds it to the nonce it reads from the session's status file.
+The ledger records each card answer as `native_answer`. Whether the card may give an answer is
+decided in one place, `core.nativeAnswerAllowed`. Today it checks only that the answer is valid: the
+prompt is still held, it's the one the card showed, and a plan's Approve names a mode. A greyed-out
+button shows its reason as a tooltip.
+
 ## Approving from anywhere
 
-- **⌘⌥A** approves the front-most waiting approval, hands-free through the gate when it's waiting.
+- **⌘⌥A** approves the front-most waiting approval, hands-free through the gate when it's waiting,
+  or through the card when [the prompt is held for it](#prompts-and-plans-answered-on-the-card).
   Nothing is bound to Deny; use the panel.
 - **Approve all** in the Fleet bar approves every waiting session currently visible (after search
   and group filters), with no confirm. A session in a VS Code window shared with other sessions
-  counts only while its gate is waiting: Claude Code's own prompt there is answered in the tab.
+  counts only while its gate is waiting or its prompt is held for the card: otherwise Claude Code's
+  own prompt there is answered in the tab. A held plan never counts: it needs its mode chosen.
 - A Stream Deck key approves a gate-waiting session on a short press and denies it on a long press
   ([Controls → Stream Deck](controls.md#stream-deck)).
 - On an approval, the tile shows the **exact command** being requested (for example

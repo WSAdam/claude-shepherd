@@ -81,7 +81,7 @@ Single user, no server, no accounts. Records store env-var names, never secrets.
   | PreToolUse, EnterWorktree | `cc-worktree-guard.sh` (denies a worktree another live session is in) |
   | PostToolUse | `cc-status.sh` |
   | PostToolUseFailure | `cc-status.sh` (clears `tool_started_at` after a failed tool; without it `core.readyToType` refused every send to that session) |
-  | PermissionRequest, Notification | `cc-status.sh`, `cc-popup.sh approval` |
+  | PermissionRequest, Notification | `cc-status.sh`, `cc-popup.sh approval`; on PermissionRequest also `cc-native.sh` (waits beside the tab's dialog so the card can answer it, plans included; off until `native.enabled`; 3630s) |
   | Stop | `cc-status.sh stop` (can block the turn, see below), `cc-popup.sh complete` |
   | StopFailure | `cc-status.sh` (`cc-resume.sh`, which waited out a usage limit, was removed 2026-11-19; `make setup` unwires it) |
   | PreCompact | `cc-status.sh precompact` |

@@ -2207,10 +2207,11 @@ do
   -- 2026-09-28 requirement change: cc-worktree-guard.sh (one worktree, one agent) joined it.
   -- 2026-09-29 requirement change: cc-resume.sh (resume at the usage limit's reset) joined it.
   -- 2026-11-19 requirement change: cc-resume.sh left it (resume at the limit reset was removed).
-  local wantScripts = { "cc-approve.sh", "cc-ask.sh", "cc-popup.sh", "cc-status.sh", "cc-worktree-guard.sh" }  -- sorted
+  -- 2026-11-19 requirement change: cc-native.sh (Claude Code's own prompts answered on the card) joined it.
+  local wantScripts = { "cc-approve.sh", "cc-ask.sh", "cc-native.sh", "cc-popup.sh", "cc-status.sh", "cc-worktree-guard.sh" }  -- sorted
   local scriptsOk = (#got == #wantScripts)
   for i = 1, #wantScripts do if got[i] ~= wantScripts[i] then scriptsOk = false end end
-  check("mergeHooks: OUR_HOOK_SCRIPTS == {cc-approve, cc-ask, cc-popup, cc-status, cc-worktree-guard}.sh exactly", scriptsOk)
+  check("mergeHooks: OUR_HOOK_SCRIPTS == {cc-approve, cc-ask, cc-native, cc-popup, cc-status, cc-worktree-guard}.sh exactly", scriptsOk)
 
   -- 2026-09-28: SHIPPED is the one list of shipped files; its `hook` lines are what install.sh
   -- wires and uninstall.sh removes. OUR_HOOK_SCRIPTS (the panel's hook inventory and Diagnostics)
@@ -7417,8 +7418,10 @@ do
   -- 2026-11-19: 53 -> 52, REQUIREMENT CHANGE: task packets ("packets", flagged new) were removed.
   -- 2026-11-19: 52 -> 51, REQUIREMENT CHANGE: playbooks in My List ("playbooks", flagged new) were removed.
   -- 2026-11-19: 51 -> 52 for an approval card's change shown as a diff ("changediff", flagged new).
-  eq("FEATURES: the 52 new features are flagged", newCount, 52)
+  -- 2026-11-19: 52 -> 53 for Claude Code's own prompts and plans answered on the card ("nativeprompts", flagged new).
+  eq("FEATURES: the 53 new features are flagged", newCount, 53)
   check("FEATURES: lists an approval card's change as a diff", keys.changediff == true)
+  check("FEATURES: lists prompts and plans answered on the card", keys.nativeprompts == true)
   check("FEATURES: lists the Compare tab", keys.compare == true)
   check("FEATURES: lists crossings", keys.crossings == true)
   check("FEATURES: no queue hold (removed 2026-11-19)", not keys.queuehold)
@@ -15614,6 +15617,152 @@ do
   eq("uri: nothing for an id that isn't one", core.restartTabUri("com.microsoft.VSCode", "a&prompt=rm", "vscode"), nil)
   check("uri: the New-tab URI still can't carry a session (a prompt is percent-encoded)",
         core.claudeTabUri("com.microsoft.VSCode", "x&session=" .. A, "vscode") == "vscode://anthropic.claude-code/open?prompt=x%26session%3D" .. A)
+end
+
+-- ---- native prompts from the card (2026-11-19) ----
+-- Adam's call (2026-11-19): answer Claude Code's OWN permission prompt -- and a plan's ExitPlanMode --
+-- on the card, switched off by default (native.enabled). cc-native.sh waits beside the tab's dialog
+-- and publishes native_nonce / native_until / native_tool; Shepherd writes <key>.<nonce>.answer. Every
+-- "may the card answer this?" decision is ONE function, core.nativeAnswerAllowed: today it checks only
+-- that the answer is valid; Adam's hard rules (what the card may never answer) go there next.
+do
+  local NOW = 1000
+  local function held(over)
+    local it = { key = "n1", name = "proj", status = "approval", native_nonce = "12.34", native_until = 2000,
+                 native_tool = "Bash", editor = "vscode",
+                 pending = { tool = "Bash", summary = "git status", message = "git status" } }
+    for k, v in pairs(over or {}) do it[k] = v end
+    return it
+  end
+  local function plan(over)
+    local it = held({ native_tool = "ExitPlanMode",
+                      pending = { tool = "ExitPlanMode", summary = "ExitPlanMode",
+                                  plan = { text = "# Plan\n1. test first", cut = false } } })
+    for k, v in pairs(over or {}) do it[k] = v end
+    return it
+  end
+
+  -- nativeHeld: is cc-native.sh waiting on this card's prompt?
+  check("nativeHeld: a prompt the hook holds", core.nativeHeld(held(), NOW) == true)
+  check("nativeHeld: no nonce, no hold", core.nativeHeld(held({ native_nonce = false }), NOW) == false
+        and core.nativeHeld(held({ native_nonce = "" }), NOW) == false)
+  check("nativeHeld: past native_until, the hook has let go", core.nativeHeld(held(), 2000) == false)
+  check("nativeHeld: only while the card is at the prompt (status approval, a pending)",
+        core.nativeHeld(held({ status = "working" }), NOW) == false and core.nativeHeld(held({ pending = false }), NOW) == false)
+  check("nativeHeld: a pending for another tool is a newer prompt, not the one the nonce belongs to",
+        core.nativeHeld(held({ native_tool = "Write" }), NOW) == false)
+  check("nativeHeld: an armed gate owns the card", core.nativeHeld(held({ gate = "waiting" }), NOW) == false)
+  check("nativeHeld: never a remote tile", core.nativeHeld(held({ remote = { host = "h" } }), NOW) == false)
+  check("nativeHeld: a question held by cc-ask.sh isn't one", core.nativeHeld({ status = "approval", ask_nonce = "1.2",
+        ask_until = 2000, pending = { tool = "AskUserQuestion", ask = { { question = "q?" } } } }, NOW) == false)
+  check("nativeIsPlan: ExitPlanMode is a plan", core.nativeIsPlan(plan()) and not core.nativeIsPlan(held()))
+
+  -- nativeAnswerAllowed: validity only, for now
+  local ok, why = core.nativeAnswerAllowed(held(), "allow", { now = NOW })
+  check("nativeAnswerAllowed: a held prompt may be allowed", ok == true and why == nil)
+  check("nativeAnswerAllowed: ...or denied", core.nativeAnswerAllowed(held(), "deny", { now = NOW }) == true)
+  ok, why = core.nativeAnswerAllowed(held(), "maybe", { now = NOW })
+  check("nativeAnswerAllowed: an unknown verdict is refused, with why  (" .. tostring(why) .. ")", ok == false and type(why) == "string")
+  ok, why = core.nativeAnswerAllowed(held({ status = "working" }), "allow", { now = NOW })
+  check("nativeAnswerAllowed: a prompt no longer held is refused, pointing at the tab  (" .. tostring(why) .. ")",
+        ok == false and tostring(why):find("tab", 1, true) ~= nil)
+  ok, why = core.nativeAnswerAllowed(held(), "allow", { now = NOW, nonce = "99.1" })
+  check("nativeAnswerAllowed: a nonce on disk that isn't the card's -- the prompt changed -- is refused  (" .. tostring(why) .. ")",
+        ok == false and type(why) == "string")
+  check("nativeAnswerAllowed: ...the same nonce on disk is fine", core.nativeAnswerAllowed(held(), "allow", { now = NOW, nonce = "12.34" }) == true)
+  ok, why = core.nativeAnswerAllowed(plan(), "allow", { now = NOW })
+  check("nativeAnswerAllowed: a plan isn't approved without choosing how it carries on  (" .. tostring(why) .. ")",
+        ok == false and tostring(why):find("Accept edits", 1, true) ~= nil and tostring(why):find("Ask before edits", 1, true) ~= nil)
+  for _, m in ipairs({ "auto", "acceptEdits", "default" }) do
+    check("nativeAnswerAllowed: a plan approved into " .. m, core.nativeAnswerAllowed(plan(), "allow", { now = NOW, mode = m }) == true)
+  end
+  check("nativeAnswerAllowed: ...never a mode the card doesn't offer",
+        core.nativeAnswerAllowed(plan(), "allow", { now = NOW, mode = "bypassPermissions" }) == false)
+  check("nativeAnswerAllowed: Keep planning (deny) needs no mode", core.nativeAnswerAllowed(plan(), "deny", { now = NOW }) == true)
+  eq("NATIVE_PLAN_MODES: Auto, Accept edits, Ask before edits (the hook's set, in this order)",
+     table.concat((function() local o = {} for _, m in ipairs(core.NATIVE_PLAN_MODES) do o[#o + 1] = m.mode .. "=" .. m.label end return o end)(), ","),
+     "auto=Auto,acceptEdits=Accept edits,default=Ask before edits")
+
+  -- nativeAnswerBody: the JSON Shepherd writes for the hook
+  local b = core.nativeAnswerBody("12.34", "allow")
+  check("nativeAnswerBody: an allow is the nonce and the verdict", b and b.nonce == "12.34" and b.verdict == "allow" and b.mode == nil and b.note == nil)
+  b = core.nativeAnswerBody("12.34", "allow", { mode = "acceptEdits" })
+  eq("nativeAnswerBody: a plan's mode rides along", b and b.mode, "acceptEdits")
+  b = core.nativeAnswerBody("12.34", "deny", { note = "  use git diff instead \n" })
+  eq("nativeAnswerBody: a deny carries the note, trimmed", b and b.note, "use git diff instead")
+  b = core.nativeAnswerBody("12.34", "deny", { note = "   ", mode = "auto" })
+  check("nativeAnswerBody: a blank note and a deny's mode are left out", b and b.note == nil and b.mode == nil)
+  b = core.nativeAnswerBody("12.34", "deny", { note = string.rep("x", 900) })
+  eq("nativeAnswerBody: a note is capped at 500 characters", b and #b.note, 500)
+  local nb, nwhy = core.nativeAnswerBody(nil, "allow")
+  check("nativeAnswerBody: no nonce, no body", nb == nil and type(nwhy) == "string")
+  check("nativeAnswerBody: an unknown verdict, no body", core.nativeAnswerBody("12.34", "yes") == nil)
+  check("nativeAnswerBody: a mode the hook won't take, no body", core.nativeAnswerBody("12.34", "allow", { mode = "plan" }) == nil)
+  b = core.nativeAnswerBody("12.34", "allow", { mode = "auto" })
+  local back = core.json.decode(core.json.encode(b))
+  check("nativeAnswerBody: survives JSON (what the hook reads)", back.nonce == "12.34" and back.verdict == "allow" and back.mode == "auto")
+
+  -- nativeView: what the card shows, each button's verdict from nativeAnswerAllowed
+  local v = core.nativeView(held(), NOW)
+  check("nativeView: an ordinary prompt -- Approve and Deny both live", v and v.plan == false and v.tool == "Bash"
+        and v.allow.ok == true and v.deny.ok == true)
+  check("nativeView: ...the card's line names what it wants  (" .. tostring(v and v.line) .. ")",
+        v and tostring(v.line):find("git status", 1, true) ~= nil)
+  v = core.nativeView(plan(), NOW)
+  check("nativeView: a plan -- a bare Approve greyed with why, the three modes live", v and v.plan == true
+        and v.allow.ok == false and type(v.allow.why) == "string" and #v.modes == 3
+        and v.modes[1].ok == true and v.modes[2].ok == true and v.modes[3].ok == true and v.deny.ok == true)
+  eq("nativeView: ...with the plan's text to read", v and v.planText, "# Plan\n1. test first")
+  check("nativeView: nothing for a card the hook doesn't hold", core.nativeView(held({ status = "working" }), NOW) == nil)
+
+  -- handleAction: Approve / Deny on a held prompt answer through the file -- never keystrokes
+  local r = newRecorder(); r._now = NOW
+  eq("handleAction: Approve on a held prompt", core.handleAction(r.fx, held(), "approve"), "approve")
+  local c = r.last()
+  check("...goes to fx.answerNative as an allow  (" .. tostring(c and c.op) .. ")",
+        c and c.op == "answerNative" and c.a == "n1" and c.b == "allow")
+  for _, call in ipairs(r.calls) do
+    check("...and types nothing (" .. call.op .. ")", call.op ~= "actOnWindow" and call.op ~= "sendKeys" and call.op ~= "focusWindow")
+  end
+  r = newRecorder(); r._now = NOW
+  core.handleAction(r.fx, held(), "deny", "not that file")
+  c = r.last()
+  check("handleAction: Deny carries its note to fx.answerNative", c and c.op == "answerNative" and c.b == "deny"
+        and type(c.c) == "table" and c.c.note == "not that file")
+  r = newRecorder(); r._now = NOW
+  core.handleAction(r.fx, plan(), "approve", "acceptEdits")
+  c = r.last()
+  check("handleAction: a plan's Approve carries the mode its button chose", c and c.op == "answerNative" and c.b == "allow"
+        and type(c.c) == "table" and c.c.mode == "acceptEdits")
+  r = newRecorder(); r._now = NOW
+  eq("handleAction: a held prompt in a window shared by 3 sessions is still answered (no keystrokes)",
+     core.handleAction(r.fx, held({ sharedWindow = 3 }), "approve"), "approve")
+  check("...not refused as a shared window", r.last() and r.last().op == "answerNative")
+  r = newRecorder(); r._now = NOW; r._nativeResult = false
+  eq("handleAction: an answer FX refused is not reported as done", core.handleAction(r.fx, held(), "approve"), nil)
+  r = newRecorder(); r._now = NOW
+  core.handleAction(r.fx, held({ native_until = 900 }), "approve")
+  check("handleAction: no hold any more -- the old keystroke path, as before", r.last() and r.last().op == "actOnWindow")
+  r = newRecorder(); r._now = NOW
+  core.handleAction(r.fx, held({ gate = "waiting" }), "approve")
+  check("handleAction: an armed gate still answers through its decision file", r.last() and r.last().op == "writeDecision")
+
+  check("actionIsHeadless: Approve / Deny on a held prompt (a file, no window)",
+        core.actionIsHeadless(held(), "approve", NOW) and core.actionIsHeadless(held(), "deny", NOW))
+  check("actionIsHeadless: ...Jump still focuses a window", core.actionIsHeadless(held(), "focus", NOW) == false)
+
+  local kind, src, nwhy2 = core.needsYouKind(held({ sharedWindow = 3, nativeHeld = true }), NOW)
+  check("needsYouKind: a held prompt in a shared window needs Adam, answerable on the card  (" .. tostring(nwhy2) .. ")",
+        kind == "needs" and src == "approval" and nwhy2 == nil)
+  kind, src, nwhy2 = core.needsYouKind(held({ sharedWindow = 3, native_nonce = false }), NOW)
+  check("needsYouKind: ...not held, it still says to answer it in its own tab",
+        kind == "needs" and tostring(nwhy2):find("own tab", 1, true) ~= nil)
+
+  -- Approve all counts what it can answer
+  local function sel(it) return #core.selectActionable({ it }, "approve") end
+  eq("Approve all: counts a held prompt in a shared window", sel(held({ native_until = 9999999999, sharedWindow = 3, nativeHeld = true })), 1)
+  eq("Approve all: ...but not a held plan (it needs a mode chosen on the card)",
+     sel(plan({ native_until = 9999999999, nativeHeld = true })), 0)
 end
 
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
