@@ -5134,6 +5134,8 @@ function FX.annotateNeedsYou(list)
     -- 2026-09-30: which error heads-up the session itself is retrying -- the only one whose card
     -- may say "Retrying" (it said so for an error Adam had stopped, and one on an exited session)
     it.retrying = retrying or nil
+    -- 2026-11-30: an error card says whose side failed and what to do (core.errorView; nil otherwise)
+    it.errorView = core.errorView(it)
   end
   for k in pairs(FX._errorEpisodes) do if not live[k] then FX._errorEpisodes[k] = nil end end
 end
@@ -14784,6 +14786,8 @@ local HTML = [[
     max-height:calc(1.45em * 5); overflow-y:auto; overflow-wrap:anywhere; padding-right:4px; }
   #d-activity { color:var(--accent-text); }
   #d-pending  { color:var(--danger); }
+  /* 2026-11-30: what to do about an error, for the side that failed (core.errorView) */
+  #d-error-hint { display:none; font-size:12px; margin:4px 0 0; line-height:1.45; color:var(--text-2); }
   /* 2026-11-19 (round 4 #3): the change an Edit / Write asks to make, under Wants -- capped, scrolls */
   #d-change { display:none; margin:6px 0 0; padding:4px 0; border:1px solid var(--border); border-radius:6px;
     font-family:ui-monospace,Menlo,monospace; font-size:11px; line-height:1.4;
@@ -15481,6 +15485,7 @@ local HTML = [[
       <div id="d-ask"></div>
       <div id="d-native"></div>
       <div id="d-activity"></div>
+      <div id="d-error-hint"></div>
       <div id="d-prompt"></div>
       <div id="d-meta"></div>
       <div id="d-score"></div>
@@ -19558,6 +19563,11 @@ local HTML = [[
       if(st === "error"){ ac.textContent = "Error: " + (it.error_message || "API error — stopped"); ac.style.display="block"; }
       else if(it.activity){ ac.textContent = (st==="approval" ? "Why: " : "Doing: ") + it.activity; ac.style.display="block"; }
       else { ac.style.display="none"; }
+      // 2026-11-30: under the Error line, what to do about it for the side that failed (core.errorView)
+      var eh = document.getElementById("d-error-hint");
+      if(st === "error" && it.errorView && it.errorView.hint){
+        eh.textContent = it.errorView.hint; eh.style.display = "block";
+      } else { eh.style.display = "none"; }
       var pr = document.getElementById("d-prompt");
       if(it.last_prompt){ pr.textContent = "Last: " + it.last_prompt; pr.style.display="block"; }
       else { pr.style.display="none"; }
@@ -21882,7 +21892,11 @@ local HTML = [[
       } else if(st === "approval" && it.pending && it.pending.summary){
         meta = "wants: " + it.pending.summary;
       } else if(st === "error"){
-        meta = (it.error_reason && it.error_reason !== "unknown" ? "[" + it.error_reason.replace(/_/g," ") + "] " : "")
+        // 2026-11-30: whose side failed leads (core.errorView) -- the card cuts the line short, and
+        // "[runtime error]" didn't tell his network from a Claude outage. No side known: as before.
+        var ev = it.errorView;
+        meta = (ev && ev.line ? ev.line + " · "
+                : (it.error_reason && it.error_reason !== "unknown" ? "[" + it.error_reason.replace(/_/g," ") + "] " : ""))
              + (it.error_message || "API error — stopped");
       } else if(it.merge && it.merge.line){
         meta = it.merge.line;   // ready to merge / queued / merging / blocked (core.mergeLine)
@@ -23126,6 +23140,7 @@ function FX._refreshBody()
         it.status = "error"; it.error_message = err.message; it.error_reason = err.reason
         it.error_kind = err.kind   -- Claude Code's own kind (rate_limit, server_error...), when it wrote one
         it.error_retrying = err.retrying   -- 2026-11-16: Claude Code is still retrying by itself
+        it.error_source = err.source   -- 2026-11-30: whose side failed (core.errorSource)
       end
     end
     -- 2026-09-18: an INTERRUPTED turn fires no Stop hook, so its status file stays "working" for

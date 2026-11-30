@@ -5863,5 +5863,26 @@ do
   check("native: uninstall --purge knows cc-native", slurp("uninstall.sh"):find(" cc-native ", 1, true) ~= nil)
 end
 
+-- ---- An error card says whose side failed (2026-11-30) ----
+-- 2026-11-30: a DNS outage read "[runtime error] Can't reach the ..." on the card and Adam couldn't
+-- tell his network from a Claude outage. core.errorSource decides the side; these pin the wiring.
+do
+  local f = io.open(ROOT .. "claude-dashboard.lua", "r")
+  local src = f and f:read("*a") or ""
+  if f then f:close() end
+  check("error source: the frozen-on-error override carries the transcript's source",
+    src:find("it.error_source = err.source", 1, true) ~= nil)
+  check("error source: every tile's view is stamped where needs-you is decided",
+    src:find("it.errorView = core.errorView(it)", 1, true) ~= nil)
+  check("error source: the card's meta leads with the side's line when there is one",
+    src:find("var ev = it.errorView;", 1, true) ~= nil
+    and src:find('meta = (ev && ev.line ? ev.line + " · "', 1, true) ~= nil)
+  check("error source: the detail pane has a hint row under the Error line",
+    src:find('<div id="d-activity"></div>\n      <div id="d-error-hint"></div>', 1, true) ~= nil)
+  check("error source: the hint is set as text (never innerHTML) from the view",
+    src:find('eh.textContent = it.errorView.hint', 1, true) ~= nil)
+  check("error source: the hint row is hidden by default", src:find("#d-error-hint { display:none;", 1, true) ~= nil)
+end
+
 print(string.format("-- ui.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

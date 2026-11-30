@@ -124,8 +124,11 @@ function M.parseStatusList(entries, now, staleSeconds)
         if not M.ERROR_REASON_SET[data.error_reason] then
           data.error_reason = M.errorReasonFor(data.error_kind, data.error_message)
         end
+        -- 2026-11-30: whose side failed -- always recomputed, never taken from the file
+        data.error_source = M.errorSource(data.error_message, data.error_kind)
       else
         data.error_reason = nil
+        data.error_source = nil
       end
       -- Part C: surface which OPTIONAL permission modes (bypassPermissions/auto)
       -- are in this session's real Shift+Tab rotation -- persisted sticky in the
@@ -9246,7 +9249,8 @@ function M.transcriptError(text, now)
           end
           if msg == "" then msg = "API error" end
           local kind = type(obj.error) == "string" and obj.error or nil
-          return { message = msg, reason = M.errorReasonFor(kind, msg), kind = kind }
+          return { message = msg, reason = M.errorReasonFor(kind, msg), kind = kind,
+                   source = M.errorSource(msg, kind) }   -- 2026-11-30: whose side failed
         elseif t == "assistant" then
           return nil  -- a model turn after the error -> recovered / no longer stuck
         elseif t == "user" then
@@ -9262,8 +9266,15 @@ function M.transcriptError(text, now)
         elseif t == "system" and obj.subtype == "api_error" then
           local e = obj.error
           local msg = (type(e) == "table" and (e.formatted or e.message)) or "API error"
+          -- 2026-11-30: Claude Code's own fields say whose side failed better than its words do
+          local facts = nil
+          if type(e) == "table" then
+            facts = { networkDown = e.isNetworkDown, status = e.status,
+                      code = type(e.connection) == "table" and e.connection.code or nil }
+          end
           return { message = tostring(msg), reason = M.classifyError(msg),  -- L5 cause taxonomy
-                   retrying = retryPending(obj, now) or nil }
+                   retrying = retryPending(obj, now) or nil,
+                   source = M.errorSource(tostring(msg), nil, facts) }
         end
       end
     end
@@ -9552,6 +9563,80 @@ function M.errorReasonFor(kind, message)
   local r = M.classifyError(message)
   if r ~= "unknown" then return r end
   return M.API_ERROR_KIND_REASON[tostring(kind or "")] or "unknown"
+end
+
+-- ---- Whose side an API error is on (2026-11-30) ----
+-- The cause above says WHAT failed; this says WHERE, so the card tells Adam what to fix:
+-- "network" (this Mac couldn't reach the API: DNS, no route, refused), "asleep" (the Mac slept
+-- mid-response), "login" (the Claude sign-in expired), "anthropic" (the API answered with a 5xx or
+-- overloaded). nil when nothing tells them apart -- ECONNRESET, "the response stopped arriving", a
+-- bare "Connection error." -- and the card keeps its old wording rather than guess. Claude Code's
+-- own `server_error` kind covers DNS, sleep AND real outages alike, so a kind never decides alone
+-- except the two that are unambiguous. `facts` (optional) carries the api_error record's fields:
+-- { networkDown = error.isNetworkDown, code = error.connection.code, status = error.status }.
+-- (2026-11-30: the Mac's DNS died and the card read "[runtime error] Can't reach the ...";
+-- Adam couldn't tell it from a Claude outage until a restart fixed it.)
+M.ERROR_SOURCE_NET_CODES = { enotfound = true, eai_again = true, enetunreach = true, ehostunreach = true,
+                             enetdown = true, econnrefused = true }
+M.ERROR_SOURCE_CLAUDE_STATUS = { [500] = true, [502] = true, [503] = true, [504] = true, [529] = true }
+local ERROR_SOURCE_NET_WORDS = { "enotfound", "eai_again", "getaddrinfo", "enetunreach", "ehostunreach",
+                                 "enetdown", "econnrefused", "check your internet" }
+local ERROR_SOURCE_LOGIN_WORDS = { "oauth", "re-authenticate", "failed to authenticate", "invalid api key",
+                                   "invalid x-api-key" }
+local ERROR_SOURCE_CLAUDE_WORDS = { "overloaded", "internal server error", "service unavailable" }
+local function anyWord(s, words)
+  for _, w in ipairs(words) do if s:find(w, 1, true) then return true end end
+  return false
+end
+function M.errorSource(message, kind, facts)
+  facts = type(facts) == "table" and facts or {}
+  local s = type(message) == "string" and message:lower() or ""
+  local code = type(facts.code) == "string" and facts.code:lower() or ""
+  kind = tostring(kind or "")
+  -- an HTTP status: the record's own, else one that LEADS the message ("503 status code",
+  -- "API Error: 529 {...}") -- never a number anywhere in it ("retry in 500ms")
+  local status = tonumber(facts.status)
+  if not status then
+    local body = s:gsub("^%s*api error:%s*", "")
+    status = tonumber(body:match("^(%d%d%d)%f[%D]"))
+  end
+  if code == "streamsuspended" or s:find("asleep", 1, true) or s:find("went to sleep", 1, true) then
+    return "asleep"
+  end
+  if facts.networkDown == true or M.ERROR_SOURCE_NET_CODES[code] or anyWord(s, ERROR_SOURCE_NET_WORDS) then
+    return "network"
+  end
+  if status == 401 or kind == "authentication_failed" or anyWord(s, ERROR_SOURCE_LOGIN_WORDS) then
+    return "login"
+  end
+  if M.ERROR_SOURCE_CLAUDE_STATUS[status] or kind == "overloaded" or anyWord(s, ERROR_SOURCE_CLAUDE_WORDS) then
+    return "anthropic"
+  end
+  return nil
+end
+
+-- What the card says for each side: `line` leads the card's meta (it is cut short there, so the
+-- side comes first), `hint` follows the Error line in the detail pane -- what to do about it.
+M.ERROR_SOURCE_VIEWS = {
+  network   = { line = "📡 Your network: can't reach Claude",
+                hint = "Not a Claude outage: this Mac couldn't reach api.anthropic.com (DNS or connection). "
+                    .. "Check Wi-Fi, VPN and DNS; restarting the network (or the Mac) clears it. "
+                    .. "Claude Code retries by itself; press Continue once you're back online." },
+  asleep    = { line = "💤 Mac slept mid-reply",
+                hint = "Nothing is broken: the Mac went to sleep and dropped the connection. "
+                    .. "Press Continue to pick the turn back up." },
+  login     = { line = "🔑 Claude login expired",
+                hint = "The Claude sign-in expired. Run /login in that session (or claude /login in a terminal), "
+                    .. "then press Continue." },
+  anthropic = { line = "☁️ Claude's side: API error",
+                hint = "Not your network: Anthropic's API answered with an error (overloaded or down). "
+                    .. "Nothing to fix on this Mac; check Anthropic's status page and press Continue once it recovers." },
+}
+function M.errorView(it)
+  if type(it) ~= "table" or it.status ~= "error" then return nil end
+  local v = M.ERROR_SOURCE_VIEWS[tostring(it.error_source or "")]
+  if not v then return nil end
+  return { source = it.error_source, line = v.line, hint = v.hint }
 end
 
 -- L5: surface the agent's current plan / TODO from the transcript tail. Scans

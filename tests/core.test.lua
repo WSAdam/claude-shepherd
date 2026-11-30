@@ -15765,5 +15765,95 @@ do
      sel(plan({ native_until = 9999999999, nativeHeld = true })), 0)
 end
 
+-- ---- An error card says whose side failed (2026-11-30) ----
+-- 2026-11-30: the Mac's DNS died (getaddrinfo ENOTFOUND api.anthropic.com, 08:04-08:22) and the
+-- OmniSource card read "[runtime error] Can't reach the ..." -- Adam couldn't tell his network from
+-- a Claude outage, so he didn't know to fix the Mac (a restart did). Messages and fields below are
+-- copied from the api_error records in his transcripts (440 ENOTFOUND, 40 asleep, 18 503, 2 401).
+do
+  local J = core.json.encode
+  local function apiErr(e) return J({ type = "system", subtype = "api_error", level = "error", error = e }) end
+  local function finalErr(kind, text) return J({ type = "assistant", isApiErrorMessage = true, error = kind,
+    message = { model = "<synthetic>", role = "assistant", content = { { type = "text", text = text } } } }) end
+  local dns = { message = "Connection error.", isNetworkDown = true,
+    formatted = "Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+    connection = { code = "ENOTFOUND", message = "getaddrinfo ENOTFOUND api.anthropic.com", isSSLError = false } }
+  local asleep = { message = "Connection error.", isNetworkDown = false,
+    formatted = "Connection lost while your computer was asleep", connection = { code = "StreamSuspended" } }
+  local cred503 = { message = "503 credential validation failed", isNetworkDown = false, status = 503,
+    formatted = "503 credential validation failed" }
+  local oauth401 = { isNetworkDown = false, status = 401,
+    formatted = "401 OAuth access token has expired. Re-authenticate to continue." }
+  local reset = { message = "Connection error.", isNetworkDown = false,
+    formatted = "Connection dropped (ECONNRESET)", connection = { code = "ECONNRESET" } }
+
+  -- the transcript path classifies on Claude Code's own fields
+  eq("a DNS failure is your network", (core.transcriptError(apiErr(dns)) or {}).source, "network")
+  eq("Claude Code's isNetworkDown alone is your network",
+     (core.transcriptError(apiErr({ formatted = "Connection error.", isNetworkDown = true })) or {}).source, "network")
+  eq("a connection lost while the Mac slept is the Mac sleeping", (core.transcriptError(apiErr(asleep)) or {}).source, "asleep")
+  eq("a 503 from the API is Claude's side", (core.transcriptError(apiErr(cred503)) or {}).source, "anthropic")
+  eq("an expired OAuth token is the Claude login", (core.transcriptError(apiErr(oauth401)) or {}).source, "login")
+  eq("a dropped connection (ECONNRESET) could be either side: no source",
+     (core.transcriptError(apiErr(reset)) or {}).source, nil)
+  eq("a bare Connection error. with no code names no side",
+     (core.transcriptError(apiErr({ formatted = "Connection error." })) or {}).source, nil)
+  -- the turn's final failure (an assistant record, error kind server_error for ALL of these)
+  eq("a final ENOTFOUND failure is your network, though its kind is server_error",
+     (core.transcriptError(finalErr("server_error",
+       "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)")) or {}).source, "network")
+  eq("a final went-to-sleep failure is the Mac sleeping",
+     (core.transcriptError(finalErr("server_error",
+       "API Error: Your computer went to sleep mid-response. The response above may be incomplete.")) or {}).source, "asleep")
+  eq("server_error with no telling message names no side (sleep and DNS share that kind)",
+     (core.transcriptError(finalErr("server_error",
+       "API Error: The response stopped arriving. The response above may be incomplete.")) or {}).source, nil)
+  eq("a final authentication_failed is the Claude login",
+     (core.transcriptError(finalErr("authentication_failed",
+       "Failed to authenticate: OAuth session expired and could not be refreshed")) or {}).source, "login")
+
+  -- the message-only path (a StopFailure's status file carries just kind + message)
+  eq("message: ENOTFOUND -> network", core.errorSource("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)", "server_error"), "network")
+  eq("message: ECONNREFUSED -> network", core.errorSource("connect ECONNREFUSED 127.0.0.1:443"), "network")
+  eq("message: EAI_AGAIN -> network", core.errorSource("getaddrinfo EAI_AGAIN api.anthropic.com"), "network")
+  eq("message: 529 overloaded -> Claude's side",
+     core.errorSource('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'), "anthropic")
+  eq("message: 500 api_error -> Claude's side",
+     core.errorSource('API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}'), "anthropic")
+  eq("message: 503 status code (no body) -> Claude's side", core.errorSource("503 status code (no body)"), "anthropic")
+  eq("kind overloaded with a reworded message -> Claude's side", core.errorSource("try again later", "overloaded"), "anthropic")
+  eq("a 5xx number that is no status code names no side", core.errorSource("request failed, retry in 500ms"), nil)
+  eq("a usage limit names no side (it has its own heads-up)",
+     core.errorSource("You've hit your weekly limit · resets 9pm", "rate_limit"), nil)
+  eq("no message names no side", core.errorSource(nil, nil), nil)
+
+  -- the parse chokepoint stamps it on an error tile, and never on any other
+  local list = core.parseStatusList({ entry("s1", { session_id = "s1", name = "a", status = "error", error_kind = "server_error",
+    error_message = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)" }),
+    entry("s2", { session_id = "s2", name = "b", status = "working", error_source = "network" }) })
+  eq("both status files parse", #list, 2)
+  local by = {}
+  for _, it in ipairs(list) do by[it.session_id] = it end
+  eq("a StopFailure error tile carries its source", by.s1 and by.s1.error_source, "network")
+  eq("a source a non-error status file carries is dropped", by.s2 and by.s2.error_source, nil)
+  local forged = core.parseStatusList({ entry("s3", { session_id = "s3", name = "c", status = "error",
+    error_message = "Connection dropped (ECONNRESET)", error_source = "<img src=x>" }) })
+  eq("the forged status file parses", #forged, 1)
+  eq("a source the file carries is never trusted -- it is recomputed", forged[1] and forged[1].error_source, nil)
+
+  -- the card's words: the side leads, then what to do about it
+  local v = core.errorView({ status = "error", error_source = "network" })
+  check("network view leads with your network", v and v.line:find("network", 1, true) ~= nil)
+  check("network view says it's not Claude", v and v.hint:find("Not a Claude outage", 1, true) ~= nil)
+  check("network view says what to check", v and v.hint:find("Wi-Fi", 1, true) ~= nil)
+  check("Claude's-side view says nothing to fix here",
+    (core.errorView({ status = "error", error_source = "anthropic" }) or {}).hint:find("Not your network", 1, true) ~= nil)
+  check("login view says /login", (core.errorView({ status = "error", error_source = "login" }) or {}).hint:find("/login", 1, true) ~= nil)
+  check("asleep view says Continue", (core.errorView({ status = "error", error_source = "asleep" }) or {}).hint:find("Continue", 1, true) ~= nil)
+  eq("no source, no view", core.errorView({ status = "error" }), nil)
+  eq("a tile out of error has no view", core.errorView({ status = "working", error_source = "network" }), nil)
+  eq("an unknown source has no view", core.errorView({ status = "error", error_source = "bogus" }), nil)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)
