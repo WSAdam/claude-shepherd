@@ -172,6 +172,9 @@ echo ""
 echo "== node: the detail panel's Wants: box and Why: line stop at five lines and scroll (real browser) =="
 node "$DIR/detail-wants.browser.test.js" || fail=1
 echo ""
+echo "== node: the detail pane's text drag-selects for ⌘C; buttons, tabs and cards don't (real browser) =="
+node "$DIR/detail-copy.browser.test.js" || fail=1
+echo ""
 echo "== node: My List -- a check-off lands at once, collapsed Done isn't built (real browser) =="
 node "$DIR/worklist-checkoff.browser.test.js" || fail=1
 echo ""

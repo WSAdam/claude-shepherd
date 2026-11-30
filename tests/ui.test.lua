@@ -5884,5 +5884,31 @@ do
   check("error source: the hint row is hidden by default", src:find("#d-error-hint { display:none;", 1, true) ~= nil)
 end
 
+-- ---- ⌘C copies the panel's selected text (2026-11-30) ----
+-- 2026-11-30, Adam couldn't select and copy a command out of a Wants box: html,body were
+-- -webkit-user-select:none, and with no Edit menu WKWebView never gets a native copy -- the reason ⌘V
+-- already goes through M.pasteTap. ⌘C takes the same road; the selection itself is
+-- tests/detail-copy.browser.test.js.
+do
+  local f = io.open(ROOT .. "claude-dashboard.lua", "r")
+  local src = f and f:read("*a") or ""
+  if f then f:close() end
+  check("copy: the detail pane's text is selectable", src:find("#detail { -webkit-user-select:text;", 1, true) ~= nil)
+  check("copy: its buttons and tab strip stay unselectable",
+    src:find("#detail button, #detail #d-tabs, #detail #d-tab-menu { -webkit-user-select:none;", 1, true) ~= nil)
+  check("copy: the paste tap also catches ⌘C while the panel is focused",
+    src:find('e:getKeyCode() == hs.keycodes.map["c"]', 1, true) ~= nil
+    and src:find("pcall(FX.copyPanelSelection)", 1, true) ~= nil)
+  local fn = src:match("function FX%.copyPanelSelection%(%).-\nend")
+  check("copy: FX.copyPanelSelection exists", fn ~= nil)
+  fn = fn or ""
+  check("copy: it asks the page for its selection, asynchronously",
+    fn:find('wv:evaluateJavaScript("ccSelectedText()", function(', 1, true) ~= nil)
+  check("copy: a non-empty selection goes to the pasteboard", fn:find("hs.pasteboard.setContents(txt)", 1, true) ~= nil
+    and fn:find('txt == ""', 1, true) ~= nil)
+  check("copy: the confirmation is a panel toast, never hs.alert", fn:find("FX.alert(", 1, true) ~= nil
+    and fn:find("hs.alert", 1, true) == nil)
+end
+
 print(string.format("-- ui.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

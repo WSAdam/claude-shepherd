@@ -14582,6 +14582,11 @@ local HTML = [[
   /* detail / control panel (shared across themes) ------------------------- */
   #detail { border-top:1px solid var(--border); padding:10px 12px; display:none; }
   #detail.show { display:block; }
+  /* 2026-11-30 (Adam: "make text in these boxes able to be highlighted and copied"): the detail pane's
+     text selects -- html,body are user-select:none -- and ⌘C copies it (FX.copyPanelSelection). Its
+     controls, the tab strip and the cards stay unselectable, so clicking them never selects. */
+  #detail { -webkit-user-select:text; user-select:text; }
+  #detail button, #detail #d-tabs, #detail #d-tab-menu { -webkit-user-select:none; user-select:none; }
   /* L5 detail-panel tab strip */
   #d-tabs { display:flex; align-items:center; gap:2px; margin:8px 0 6px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
   .d-tab { font-size:11px; color:var(--muted); background:transparent; border:none; border-bottom:2px solid transparent;
@@ -16236,6 +16241,17 @@ local HTML = [[
     // menu (showCtx above); ⌘V already handles paste into the inputs, so nothing here
     // needs the native menu. preventDefault on a bubble-phase listener cancels it.
     document.addEventListener("contextmenu", function(e){ e.preventDefault(); }, false);
+    // 2026-11-30: what ⌘C copies (FX.copyPanelSelection asks for it -- WKWebView here gets no native
+    // copy, the same reason ⌘V goes through the paste tap): a focused text field's selected part,
+    // else the page's selection; "" when nothing is selected.
+    window.ccSelectedText = function(){
+      var el = document.activeElement;
+      var field = el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT");
+      if(field && typeof el.selectionStart === "number" && el.selectionEnd > el.selectionStart){
+        return String(el.value).substring(el.selectionStart, el.selectionEnd);
+      }
+      return window.getSelection ? String(window.getSelection()) : "";
+    };
 
     // Relabel / Close happen via in-panel bars (no native dialog -> no console pop).
     // Lua's popup-menu items call startRename/startClose; these post the result back.
@@ -22661,6 +22677,18 @@ local function handlePanelPaste()
     end
   end
 end
+-- 2026-11-30: ⌘C with the panel focused copies the text selected in it (Adam couldn't copy a command
+-- out of a Wants box). The page says what is selected (ccSelectedText); nothing selected copies nothing.
+function FX.copyPanelSelection()
+  wv:evaluateJavaScript("ccSelectedText()", function(res)
+    local txt = type(res) == "string" and res or ""
+    if txt == "" then return end
+    local ok, err = pcall(function() hs.pasteboard.setContents(txt) end)
+    if not ok then print("[cc-dashboard] ❌ ⌘C: clipboard write failed: " .. tostring(err)); return end
+    FX.alert("Copied to clipboard")
+    print("[cc-dashboard] ⌘C: copied len=" .. #txt)
+  end)
+end
 if M.pasteTap then pcall(function() M.pasteTap:stop() end) end  -- no stacking on re-dofile
 M.pasteTap = hs.eventtap.new({
   hs.eventtap.event.types.keyDown,
@@ -22685,6 +22713,15 @@ M.pasteTap = hs.eventtap.new({
       local ok, err = pcall(handlePanelPaste)
       if not ok then print("[cc-dashboard] ⌘V handler error: " .. tostring(err)) end
       return true  -- swallow ⌘V so it isn't also handled elsewhere
+    end
+  end
+  -- 2026-11-30: ⌘C, the same road (FX.copyPanelSelection)
+  if f.cmd and not f.shift and not f.alt and not f.ctrl
+     and e:getKeyCode() == hs.keycodes.map["c"] then
+    if panelIsFocused() then
+      local ok, err = pcall(FX.copyPanelSelection)
+      if not ok then print("[cc-dashboard] ⌘C handler error: " .. tostring(err)) end
+      return true
     end
   end
   return false
