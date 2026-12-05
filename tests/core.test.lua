@@ -15855,5 +15855,27 @@ do
   eq("an unknown source has no view", core.errorView({ status = "error", error_source = "bogus" }), nil)
 end
 
+-- ---- The project plan: the ids a line leads with (2026-12-05) ----
+-- A story's acceptance checks are the TODO.md lines that LEAD with its id (cc-pm.sh stages a
+-- story from them). The id grammar is written twice -- jq in cc-pm.sh, Lua here -- so both read
+-- tests/fixtures/plan-lines.tsv (tests/pm.test.sh drives the script over the same rows).
+do
+  local f = io.open(ROOT .. "tests/fixtures/plan-lines.tsv", "r")
+  check("plan-lines.tsv is there", f ~= nil)
+  local rows = 0
+  for line in (f and f:read("*a") or ""):gmatch("([^\n]*)\n") do
+    local want, text = line:match("^([^\t]*)\t(.*)$")
+    if want and want ~= "" then
+      rows = rows + 1
+      local got = table.concat(core.planLeadIds(text), ",")
+      if got == "" then got = "-" end
+      eq("lead ids of '" .. text .. "'", got, want)
+    end
+  end
+  check("the table has its rows", rows >= 18)
+  eq("a non-string leads with nothing", #core.planLeadIds(nil), 0)
+  eq("the first lead id is a story's own id", core.planLeadIds("US-012: As a **guest**, I want …")[1], "US-012")
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

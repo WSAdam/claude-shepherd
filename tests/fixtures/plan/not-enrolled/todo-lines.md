@@ -1,0 +1,3 @@
+- [x] US-001: Saving writes the note to disk (store)
+- [x] US-001: Saving an empty note is refused (store)
+- [ ] US-002: Search matches the title (search)

@@ -1,0 +1,19 @@
+US-012	US-012: A declined card keeps the form filled (checkout)
+US-012,US-020	US-012, US-020: Paying sends both the booking and the receipt
+US-012,US-020	US-012,US-020: no space after the comma
+F-01	F-01: Walk the flow end to end (needs live run)
+REQ-152	REQ-152: Replay reads Google Sheets
+A1-7	A1-7: digits are allowed after the first letter
+US-012	US-012:
+-	Fix the flaky date test (tests)
+-	See US-012: named later in the line, not leading it
+-	US-012 no colon after the id
+-	us-012: lower case is not an id
+-	US-: no number
+-	US-012:no space after the colon
+-	XUS-012x: junk around it
+-	1A-7: an id starts with a letter
+-	US-1234567: seven digits is too many
+-	ABCDEFGHIJK-1: eleven letters is too many
+-	US-012, : a comma with nothing after it
+-	

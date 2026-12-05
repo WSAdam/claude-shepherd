@@ -1,0 +1,6 @@
+{"generic":[],"byProject":{"__KEY__":[
+  {"id":"r1","src":"todo","srcText":"REQ-152: Replay reads and writes Google Sheets as the service account (google-sheets)","fileDone":true,"done":true,"doneTs":1790000000,"ts":1789999000},
+  {"id":"r2","src":"todo","srcText":"REQ-0155: The audited call is found by guest phone within 3 days (jpp-match)","fileDone":true,"done":true,"doneTs":1790000000,"ts":1789999000}
+ ]},
+ "todoMeta":{"-a-decoy-with-the-same-folder":{"cwd":"__ROOT__","mtime":1,"seen":{}},
+             "__KEY__":{"cwd":"__ROOT__","mtime":1790000000,"seen":{}}}}

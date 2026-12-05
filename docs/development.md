@@ -38,6 +38,9 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
   another repo, file a lesson for the
   [coach](automation.md#the-coach), and report a [Run selected](fleet.md#my-list) item done or
   blocked.
+- [cc-pm.sh](../cc-pm.sh) says where a project's plan stands: each user story's stage, from the
+  `TODO.md` lines that lead with its id and from the checks you have checked off in My List. It is
+  read-only, and it is the one place that rule lives.
 - [cc-commits.sh](../cc-commits.sh) counts commits for the footer, and
   [cc-scrub.js](../cc-scrub.js) scrubs a transcript window for a captured scenario.
 - [cc-lib.sh](../cc-lib.sh) holds the helpers the hooks share, the three Stop guards among them.

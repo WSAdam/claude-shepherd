@@ -1,0 +1,16 @@
+{
+  "plan": "ok",
+  "mylist": "not-enrolled",
+  "stories": [
+    {"id":"US-001","area":"Writing","stage":"toverify","sub":null,"stalled":false,
+     "rows":[{"box":"x","mark":"none","live":false},{"box":"x","mark":"none","live":false}]},
+    {"id":"US-002","area":"Writing","stage":"planned","sub":null,"stalled":false,
+     "rows":[{"box":" ","mark":"none","live":false}]}
+  ],
+  "flows": [],
+  "counts": {"stories":2,"scoped":0,"planned":1,"progress":0,"toverify":1,"verified":0,
+             "stalled":0,"flows":0,"checks":3,"toClick":2},
+  "noId": 0,
+  "unlinked": [],
+  "orphans": []
+}

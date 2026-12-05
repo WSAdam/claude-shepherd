@@ -1,0 +1,23 @@
+{"generic":[{"id":"g1","text":"call the bank","done":false,"ts":1790000000}],
+ "byProject":{"__KEY__":[
+  {"id":"a2","src":"todo","srcText":"US-001: A paid booking is marked paid (bookings)","text":"US-001: A paid booking is marked paid (bookings)","fileDone":true,"done":true,"doneTs":1790000500,"ts":1790000000,"claimTs":1790000100},
+  {"id":"a3","src":"todo","srcText":"US-002: Receipt email is sent after payment (mailer)","text":"receipt mail","fileDone":true,"done":false,"ts":1790000000,"claimTs":1790000100},
+  {"id":"a4","src":"todo","srcText":"US-002: Receipt shows the amount paid (mailer)","text":"x","fileDone":true,"done":false,"ts":1790000000,"claimTs":1790000100},
+  {"id":"a5","src":"todo","srcText":"US-003: A declined card shows the reason (checkout)","text":"x","fileDone":true,"done":false,"ts":1790000000,"claimTs":1790000200},
+  {"id":"a6","src":"todo","srcText":"US-003: A declined card keeps the form filled (checkout)","text":"x","done":false,"ts":1790000000},
+  {"id":"a7","src":"todo","srcText":"US-004: A saved card can be picked at checkout (checkout)","text":"x","done":false,"ts":1790000000},
+  {"id":"a8","src":"todo","srcText":"US-006: The admin list updates within 2s of a payment (needs live run)","text":"x","fileWait":true,"liveRun":true,"done":false,"ts":1790000000,"claimTs":1790000300},
+  {"id":"a9","src":"todo","srcText":"US-007: Refund button refunds the full amount (admin)","text":"x","fileDone":true,"done":true,"doneBy":"run:r1a2b3c4d","doneTs":1790000400,"ts":1790000000},
+  {"id":"a10","src":"todo","srcText":"US-001, US-002: Paying sends both the booking and the receipt (e2e)","text":"x","fileDone":true,"done":true,"doneTs":1790000450,"ts":1790000000},
+  {"id":"a11","src":"todo","srcText":"F-01: Walk guest books and pays end to end on staging (needs live run)","text":"x","fileWait":true,"liveRun":true,"done":false,"ts":1790000000},
+  {"id":"m1","text":"US-004: Adam's own note that merely looks like a check","done":true,"ts":1790000000,"doneTs":1790000001}
+ ],
+ "-some-other-project":[
+  {"id":"z1","src":"todo","srcText":"US-004: A saved card can be picked at checkout (checkout)","text":"x","done":true,"doneTs":1790000001,"ts":1790000000}
+ ]},
+ "todoMeta":{
+  "__KEY__":{"cwd":"__ROOT__","mtime":1790000000,"seen":{
+    "US-001: Card payment succeeds with a test card (checkout)":true,
+    "US-008: Export downloads a CSV of bookings (admin)":true,
+    "US-004: A saved card can be picked at checkout (checkout)":true}},
+  "-some-other-project":{"cwd":"/somewhere/else","mtime":1,"seen":{}}}}

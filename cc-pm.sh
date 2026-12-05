@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# cc-pm.sh - where a project's plan stands (2026-12-05).
+#
+#   cc-pm.sh status [--json] [--root <abs folder>] [--stalled-days <n>]
+#   cc-pm.sh next-id [<PREFIX>] [--root <abs folder>]
+#   cc-pm.sh lead-ids            (stdin: one line each; prints the ids that line leads with, or -)
+#   cc-pm.sh --help
+#
+# Adam has no project manager, so nothing said which of a project's user stories were finished.
+# A project's plan is three files in its repo:
+#   spec/product/user-stories.md   stories, each leading with an id      - US-012: As a guest, ...
+#   spec/product/flows.md          journeys across stories               ## F-01 Guest books and pays
+#   TODO.md                        a story's acceptance checks are the lines that LEAD with its
+#                                  id(s)                                 - [ ] US-012: ... (checkout)
+# and one fact only Shepherd holds: which checks ADAM has checked off in My List
+# (~/.claude/cc-worklist.json, then its archive -- a done item moves there after ten days).
+#
+# `status` joins them into one stage per story. The stage is derived, never typed:
+#   scoped    no checks
+#   planned   checks exist; none ticked in the file, none marked in My List
+#   progress  some ticked ([x] or [~]) or marked, some still open
+#   toverify  every check ticked or marked, but not every one by Adam's own click
+#             (sub: "live" a [~] check waits on a live run; "run" a Run selected run marked one)
+#   verified  every check carries Adam's own mark (done, and not set by a run)
+# A journey is staged the same way from its own F- lines. A check row's `mark` is you | run | none
+# | gone (My List once held the line and Adam cleared it: nobody can say he verified it).
+# `stalled` = a story in progress whose checks haven't moved in plan.stalledDays (default 7).
+#
+# The /pm skill and the panel's Plan view both read this output, so the rule lives HERE and only
+# here. Read-only: the panel is cc-worklist.json's one writer, and this never writes it or anything
+# beside it. The checks come from the MAIN checkout's TODO.md (append-only, so they persist); a
+# line only a worktree's branch has is counted under onBranch, not staged. From inside a Claude
+# Code session, --root must be that session's own project (D-27: no channel hands one project's
+# text to another's session). The line grammar is core.parseTodoFile's and the id grammar
+# core.planLeadIds' (cc-core.lua) -- KEEP IN SYNC; tests/fixtures/plan-lines.tsv holds both to it.
+# Exit codes: 0 answered (no plan and no My List are answers), 2 refused (the reason is on stderr).
+set -u
+export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
+# no git here may take an optional lock (index.lock) in a checkout a session is rebasing
+export GIT_OPTIONAL_LOCKS=0
+
+# shellcheck source=cc-lib.sh
+. "$(dirname "$0")/cc-lib.sh" 2>/dev/null || . "$HOME/.claude/cc-lib.sh"
+
+usage() {
+  cat <<'EOF'
+cc-pm.sh status [--json] [--root <abs folder>] [--stalled-days <n>]
+cc-pm.sh next-id [<PREFIX>] [--root <abs folder>]
+
+Where this project's plan stands.
+  status   every user story's stage -- scoped, planned, in progress, to verify, verified -- from
+           the TODO.md lines that lead with its id and from the checks Adam has checked off in
+           Shepherd's My List; then the journeys, and what has drifted. --json for the full record.
+  next-id  the next unused id (US-013). Counts every id in the stories, the flows and TODO.md,
+           so a deleted story's id is never handed out again. PREFIX defaults to the stories' own.
+The plan is the main checkout's spec/product/user-stories.md, spec/product/flows.md and TODO.md,
+wherever in the project you run this. Read-only. From inside a Claude Code session, --root may
+only name that session's own project.
+EOF
+}
+
+refuse() { echo "❌ cc-pm: $*" >&2; exit 2; }
+
+# ---- the grammar (jq): ids, stories, flows, TODO lines -------------------------------------
+# A jq mirror of core.parseTodoFile (the line, its box, the live-run marker, duplicates collapsed
+# with their flags OR-ed) and of core.parseUserStories' reading of what a story bullet is.
+PM_DEFS='
+def trim: sub("^[ \\t\\r\\n\\f\\x0B]+"; "") | sub("[ \\t\\r\\n\\f\\x0B]+$"; "");
+def flines: split("\n") | map(sub("\r$"; ""));
+def IDRE: "[A-Z][A-Z0-9]{0,9}-[0-9]{1,6}";
+def LEADRE: "^(?<ids>" + IDRE + "(?:[ \\t]*,[ \\t]*" + IDRE + ")*):(?:[ \\t]|$)";
+# the ids a text LEADS with: "US-1, US-2: rest" -> ["US-1","US-2"]; an id named later is no link
+def leadids: [capture(LEADRE) | .ids | scan(IDRE)];
+# US-012 and US-12 are one id
+def canon: capture("^(?<p>[A-Z][A-Z0-9]*)-0*(?<n>[0-9]+)$") | .p + "-" + .n;
+def pfx: sub("-[0-9]+$"; "");
+def idnum: sub("^.*-"; "") | tonumber;
+def cut500: if utf8bytelength <= 500 then .
+  else . as $s | first(range(500; 0; -1) | $s[0:.] | select(utf8bytelength <= 500)) end;
+
+def parse_stories:
+  reduce flines[] as $l ({area: "", fence: false, open: false, out: []};
+    if .open and ($l | test("^(?:  |\\t)")) and ($l | test("^[ \\t\\r\\f\\x0B]*$") | not)
+       and ($l | test("^ ? ? ?[-*] ") | not) and ($l | test("^##[ \\t]+") | not)
+    then .out[(.out | length) - 1].text += " " + ($l | trim)
+    elif ($l | test("^[ \\t]*(?:```|~~~)")) then .fence = (.fence | not) | .open = false
+    elif .fence then .open = false
+    elif ($l | test("^ ? ? ?[-*] ")) then
+      .out += [{area: .area, text: ($l | sub("^ ? ? ?[-*] "; "") | trim)}] | .open = true
+    elif ($l | test("^##[ \\t]+")) then .area = ($l | sub("^##[ \\t]+"; "") | trim) | .open = false
+    else .open = false end)
+  | .out
+  | map(select(.text != ""))
+  | map(. + {id: (.text | leadids | .[0] // null)})
+  | map(.body = (if .id then (.text | sub(LEADRE; "") | trim) else .text end));
+
+def parse_flows:
+  reduce flines[] as $l ({fence: false, cur: null, out: []};
+    if ($l | test("^[ \\t]*(?:```|~~~)")) then .fence = (.fence | not)
+    elif .fence then .
+    elif ($l | test("^##[ \\t]+")) then
+      (if .cur then .out += [.cur] else . end)
+      | .cur = ($l | (capture("^##[ \\t]+(?<id>" + IDRE + ")(?<rest>(?:[ \\t:.–—-].*)?)$") // null)
+                | if . then {id, title: (.rest | sub("^[ \\t:.–—-]+"; "") | trim), stories: []} else null end)
+    elif .cur and ($l | test("^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?stories(?:\\*\\*)?[ \\t]*:"; "i")) then
+      .cur.stories += [$l | sub("^[^:]*:"; "") | scan("(?<![A-Za-z0-9-])" + IDRE + "(?![A-Za-z0-9])")]
+    else . end)
+  | (if .cur then .out += [.cur] else . end)
+  | .out;
+
+def parse_todo:
+  reduce flines[] as $l ({order: [], by: {}};
+    ($l | (capture("^[ \\t\\f\\x0B]*[-*+][ \\t\\f\\x0B]+\\[(?<m>[ xX~])\\][ \\t\\f\\x0B]+(?<t>.+)$") // null)) as $c
+    | if $c == null then . else
+        ($c.t | trim | cut500) as $t
+        | if $t == "" then . else
+            ($c.m == "x" or $c.m == "X") as $done
+            | ($c.m == "~") as $wait
+            | ($wait or ($t | ascii_downcase | (contains("(needs live run)") or contains("(live check)")))) as $live
+            | if .by[$t] then
+                .by[$t].done = (.by[$t].done or $done)
+                | .by[$t].wait = (.by[$t].wait or $wait)
+                | .by[$t].live = (.by[$t].live or $live)
+              else .order += [$t] | .by[$t] = {done: $done, wait: $wait, live: $live} end
+          end
+      end)
+  | . as $st
+  | [range(0; $st.order | length) as $i
+     | $st.order[$i] as $t
+     | $st.by[$t]
+     | {text: $t, n: $i, box: (if .done then "x" elif .wait then "~" else " " end), live: .live,
+        rawids: ($t | leadids)}
+     | .ids = (.rawids | map(canon))];
+'
+
+# ---- the join: stories x TODO lines x Adam's marks -> stages ---------------------------------
+PM_STATUS='
+def obj: if type == "object" then . else {} end;
+def arr: if type == "array" then . else [] end;
+def known($D; $FD): canon as $c | ($D[$c] == true or $FD[$c] == true);
+def planpfx($P): pfx as $p | any($P[]; . == $p);
+def todoidx: [arr[] | select(type == "object" and .src == "todo" and (.srcText | type) == "string")]
+  | map({key: .srcText, value: .}) | from_entries;
+def stage_of:
+  if length == 0 then {stage: "scoped", sub: null}
+  else map(.box != " " or .mark == "you" or .mark == "run") as $t
+    | if ($t | any | not) then {stage: "planned", sub: null}
+      elif ($t | all) then
+        if (map(.mark == "you") | all) then {stage: "verified", sub: null}
+        else {stage: "toverify",
+              sub: (if any(.[]; .box == "~" and .mark != "you") then "live"
+                    elif any(.[]; .mark == "run") then "run" else null end)} end
+      else {stage: "progress", sub: null} end
+  end;
+
+($store[0] // null) as $S
+| ($arch[0] // null) as $A
+| ($storiesraw | parse_stories) as $all
+| (reduce ($all[] | select(.id != null)) as $s ({seen: {}, uniq: [], dupes: []};
+     ($s.id | canon) as $c
+     | if .seen[$c] then .dupes += [$s.id] else .seen[$c] = true | .uniq += [$s] end)) as $U
+| (if $planfile != "yes" then "none" elif ($U.uniq | length) == 0 then "no-ids" else "ok" end) as $plan
+| (if $plan == "ok" then ($flowsraw | parse_flows) else [] end) as $flows0
+| $U.seen as $D
+| ($flows0 | map({key: (.id | canon), value: true}) | from_entries) as $FD
+| ([$U.uniq[].id, $flows0[].id] | map(pfx) | unique) as $P
+| (if $plan == "ok" then ($todoraw | parse_todo) else [] end) as $rows0
+# this project in My List: the tab that recorded this folder as its checkout
+| (if $S == null then null else
+     [($S.todoMeta | obj) | to_entries[] | select((.value | type) == "object" and .value.cwd == $root) | .key] as $keys
+     | if ($keys | length) == 0 then null elif any($keys[]; . == $hint) then $hint else $keys[0] end
+   end) as $key
+| (if $mylist0 != "ok" then $mylist0 elif $key == null then "not-enrolled" else "ok" end) as $mylist
+| (if $key != null then (($S.byProject | obj)[$key] | todoidx) else {} end) as $live
+| (if $key != null and $A != null then (($A.byProject | obj)[$key] | todoidx) else {} end) as $old
+| (if $key != null then ((($S.todoMeta | obj)[$key] | obj).seen | obj) else {} end) as $seen
+| ($rows0 | map(. as $r
+    | ($live[$r.text] // $old[$r.text] // null) as $it
+    | $r + {
+        mark: (if $it == null then (if $key != null and $seen[$r.text] == true then "gone" else "none" end)
+               elif $it.done == true then (if (($it.doneBy // "") | tostring) == "" then "you" else "run" end)
+               else "none" end),
+        last: (if $it == null then null else ([$it.ts, $it.claimTs, $it.doneTs] | map(numbers) | max) end)})) as $rows
+| ([$rows[] | select(.rawids | any(planpfx($P))) | .n] | min) as $firstN
+| ($U.uniq | map(. as $s
+    | ($s.id | canon) as $c
+    | [$rows[] | select(.ids | any(. == $c))] as $r
+    | ($r | stage_of) as $st
+    | ([$r[].last | numbers] | max) as $last
+    | {id: $s.id, area: $s.area, text: $s.body, stage: $st.stage, sub: $st.sub, last: $last,
+       stalled: ($st.stage == "progress" and $last != null and ($now - $last) >= ($stalledDays * 86400)),
+       rows: [$r[] | {text, box, mark, live, last}]})) as $stories
+| ($flows0 | map(. as $f
+    | ($f.id | canon) as $c
+    | [$rows[] | select(.ids | any(. == $c))] as $r
+    | ($r | stage_of) as $st
+    | {id: $f.id, title: $f.title, stories: $f.stories,
+       unknown: [$f.stories[] | select((canon as $x | $D[$x] == true) | not)],
+       stage: $st.stage, sub: $st.sub, rows: [$r[] | {text, box, mark, live, last}]})) as $flows
+| [$rows[] | select(.ids | any(. as $c | $D[$c] == true or $FD[$c] == true))] as $linked
+| ($rows | map({key: .text, value: true}) | from_entries) as $mainTexts
+| {v: 1, root: $root, at: $now, plan: $plan, mylist: $mylist,
+   stories: $stories, flows: $flows,
+   counts: {
+     stories: ($stories | length),
+     scoped: ([$stories[] | select(.stage == "scoped")] | length),
+     planned: ([$stories[] | select(.stage == "planned")] | length),
+     progress: ([$stories[] | select(.stage == "progress")] | length),
+     toverify: ([$stories[] | select(.stage == "toverify")] | length),
+     verified: ([$stories[] | select(.stage == "verified")] | length),
+     stalled: ([$stories[] | select(.stalled)] | length),
+     flows: ($flows | length),
+     checks: ($linked | length),
+     toClick: ([$linked[] | select(.box != " " and .mark != "you")] | length)},
+   noId: (if $plan == "none" then [] else [$all[] | select(.id == null) | .text] end),
+   unlinked: [$rows[] | select(.box == " " and $firstN != null and .n > $firstN
+                               and ((.rawids | any(planpfx($P))) | not)) | .text],
+   orphans: [$rows[] | . as $r | $r.rawids[] | select(planpfx($P)) | select(known($D; $FD) | not)
+             | {id: ., text: $r.text}],
+   dupes: $U.dupes,
+   onBranch: (if $plan != "ok" then [] else
+     [$branches[] | . as $b
+      | ($b.todo | parse_todo | map(select(.rawids | any(planpfx($P))) | select($mainTexts[.text] != true))) as $extra
+      | select(($extra | length) > 0)
+      | {branch: $b.branch, root: $b.root, count: ($extra | length), ids: ([$extra[].rawids[]] | unique)}] end)}
+'
+
+# ---- the words version, from the record above -----------------------------------------------
+PM_WORDS='
+def stagename: {scoped: "Scoped", planned: "Planned", progress: "In progress", toverify: "To verify",
+                verified: "Verified"}[.] // .;
+def subname: if . == "live" then " · needs live run" elif . == "run" then " · by run" else "" end;
+def cut($n): if length > $n then .[0:$n - 1] + "…" else . end;
+def pad($n): if length >= $n then . else . + (" " * ($n - length)) end;
+if .plan == "none" then
+  "No plan here yet: no spec/product/user-stories.md in \(.root).\nRun /pm init to scope it."
+elif .plan == "no-ids" then
+  "\(.root) has user stories but none carries an id (\(.noId | length) stories), so there is no plan to track.\nRun /pm init to adopt them."
+else
+  . as $d
+  | ([.stories[] | {key: .id, value: .stage}] | from_entries) as $stageOf
+  | ["Plan: \(.root)",
+     "\(.counts.stories) stories · \(.counts.verified) verified · \(.counts.toverify) to verify · \(.counts.progress) in progress · \(.counts.planned) planned · \(.counts.scoped) scoped"
+       + (if .counts.stalled > 0 then " · \(.counts.stalled) stalled" else "" end),
+     (if .mylist == "ok" then "My List: \(.counts.toClick) of \(.counts.checks) checks wait on your click"
+      elif .mylist == "not-enrolled" then "My List: this project is not in My List, so nothing can read Verified (import its TODO.md there)"
+      elif .mylist == "unreadable" then "My List: cc-worklist.json could not be read, so nothing reads Verified"
+      else "My List: no cc-worklist.json (Shepherd has never run here), so nothing reads Verified" end),
+     ""]
+    + ([.stories[].area] | reduce .[] as $a ([]; if any(.[]; . == $a) then . else . + [$a] end)
+       | map(. as $area
+           | [(if $area == "" then "General" else $area end)]
+             + [$d.stories[] | select(.area == $area)
+                | "  \(.id | pad(8)) \((.stage | stagename) + (.sub | subname) | pad(28)) "
+                  + "\([.rows[] | select(.box != " ")] | length)/\(.rows | length) ticked, \([.rows[] | select(.mark == "you")] | length) ✔"
+                  + (if .stalled then "  (stalled \((($d.at - .last) / 86400) | floor)d)" else "" end)
+                  + "  " + (.text | cut(70))]
+             + [""])
+       | add // [])
+    + (if (.flows | length) > 0 then
+         ["Journeys"]
+         + [.flows[] | "  \(.id | pad(8)) \((.stage | stagename) + (.sub | subname) | pad(28)) \(.title | cut(50))  ["
+              + ([.stories[] | . + " " + (($stageOf[.] // "unknown") | stagename)] | join(", ")) + "]"]
+         + [""]
+       else [] end)
+    + (if (.orphans | length) > 0 then ["Checks naming an id no story declares: " + ([.orphans[].id] | unique | join(", "))] else [] end)
+    + (if (.dupes | length) > 0 then ["Ids declared by more than one story: " + (.dupes | unique | join(", "))] else [] end)
+    + (if (.noId | length) > 0 then ["Stories with no id: \(.noId | length)"] else [] end)
+    + (if (.unlinked | length) > 0 then ["Open TODO items with no story: \(.unlinked | length)"] else [] end)
+    + [.onBranch[] | "\(.count) checks wait on branch \(.branch)"]
+  | join("\n")
+end
+'
+
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+  '') usage >&2; exit 2 ;;
+esac
+command -v jq >/dev/null 2>&1 || refuse "jq is required"
+
+CMD="$1"; shift
+case "$CMD" in
+  status|next-id|lead-ids) ;;
+  *) refuse "unknown command: $CMD (status or next-id -- see cc-pm.sh --help)" ;;
+esac
+
+if [ "$CMD" = "lead-ids" ]; then
+  jq -R -r "$PM_DEFS"' leadids | if length == 0 then "-" else join(",") end'
+  exit 0
+fi
+
+JSON="" ROOT_ARG="" PREFIX="" SD=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) JSON=1; shift ;;
+    --root)
+      [ $# -ge 2 ] || refuse "--root needs a folder"
+      ROOT_ARG="$2"; shift 2 ;;
+    --stalled-days)
+      [ $# -ge 2 ] || refuse "--stalled-days needs a number"
+      SD="$2"; shift 2 ;;
+    --*) refuse "unknown option: $1 (see cc-pm.sh --help)" ;;
+    *)
+      [ "$CMD" = "next-id" ] && [ -z "$PREFIX" ] || refuse "unexpected argument: $1 (see cc-pm.sh --help)"
+      PREFIX="$1"; shift ;;
+  esac
+done
+
+# ---- which project ----
+if [ -n "$ROOT_ARG" ]; then
+  case "$ROOT_ARG" in /*) ;; *) refuse "--root must be an absolute path" ;; esac
+  [ -d "$ROOT_ARG" ] || refuse "--root is not a folder"
+  PROOT="$(cc_repo_root "$ROOT_ARG")" || refuse "can't enter the --root folder"
+  # D-27: a session reads its own project's plan, never another's through here
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    MINE="$(cc_session_project "$CLAUDE_CODE_SESSION_ID" 2>/dev/null)"
+    [ -n "$MINE" ] || MINE="$(cc_repo_root "$PWD" 2>/dev/null)"
+    [ "$MINE" = "$PROOT" ] || refuse "a session reads only its own project's plan -- run it from that project, without --root"
+  fi
+else
+  PROOT="$(cc_repo_root "$PWD")" || refuse "can't tell which project this is"
+fi
+[ -n "$PROOT" ] || refuse "can't tell which project this is"
+
+SF="$PROOT/spec/product/user-stories.md"
+FF="$PROOT/spec/product/flows.md"
+TF="$PROOT/TODO.md"
+PLANFILE=no; [ -f "$SF" ] && PLANFILE=yes
+[ -f "$SF" ] || SF=/dev/null
+[ -f "$FF" ] || FF=/dev/null
+[ -f "$TF" ] || TF=/dev/null
+
+# every worktree but the main checkout that has a TODO.md, as {branch, root, todo} records
+branch_stream() {
+  local wt="" br="" line n=0
+  emit() {
+    [ -n "$wt" ] || return 0
+    local real; real="$(cd -- "$wt" 2>/dev/null && pwd -P)" || return 0
+    [ "$real" != "$PROOT" ] && [ -f "$real/TODO.md" ] && [ "$n" -lt 30 ] || return 0
+    n=$((n + 1))
+    jq -n -c --arg branch "${br:-(detached)}" --arg root "$real" --rawfile todo "$real/TODO.md" \
+      '{branch: $branch, root: $root, todo: $todo}' 2>/dev/null
+  }
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "worktree "*) emit; wt="${line#worktree }"; br="" ;;
+      "branch refs/heads/"*) br="${line#branch refs/heads/}" ;;
+    esac
+  done < <(git -C "$PROOT" worktree list --porcelain 2>/dev/null)
+  emit
+}
+
+if [ "$CMD" = "next-id" ]; then
+  if [ -n "$PREFIX" ]; then
+    printf '%s' "$PREFIX" | grep -qE '^[A-Z][A-Z0-9]{0,9}$' || refuse "not an id prefix: '$PREFIX' (capitals and digits, like US or F)"
+  fi
+  jq -n -r --arg want "$PREFIX" \
+    --rawfile storiesraw "$SF" --rawfile flowsraw "$FF" --rawfile todoraw "$TF" \
+    --slurpfile branches <(branch_stream) \
+    "$PM_DEFS"'
+    ($storiesraw | parse_stories) as $st
+    | ($flowsraw | parse_flows) as $fl
+    | ([$st[] | .text | leadids[]] + [$fl[] | .id, .stories[]] + [$todoraw | parse_todo[] | .rawids[]]
+       + [$branches[] | .todo | parse_todo[] | .rawids[]]) as $ids
+    | (if $want != "" then $want else ([$st[] | select(.id != null) | .id | pfx] | .[0] // "US") end) as $p
+    | [$ids[] | select(pfx == $p)] as $mine
+    | (([$mine[] | idnum] | max // 0) + 1 | tostring) as $n
+    | ([$mine[] | sub("^.*-"; "") | length] | max // (if $p == "F" then 2 else 3 end)) as $w
+    | $p + "-" + (if ($w - ($n | length)) > 0 then ("0" * ($w - ($n | length))) else "" end) + $n' \
+    || refuse "couldn't read the plan's files"
+  exit 0
+fi
+
+# ---- status ----
+NOW="${CC_PM_NOW:-$(cc_now)}"
+case "$NOW" in ''|*[!0-9]*) NOW="$(cc_now)" ;; esac
+[ -n "$SD" ] || SD="$(cc_config '.plan.stalledDays' '7')"
+case "$SD" in ''|*[!0-9]*|0) SD=7 ;; esac
+
+WLF="${CC_WORKLIST_FILE:-$HOME/.claude/cc-worklist.json}"
+ARF="${CC_WORKLIST_ARCHIVE_FILE:-$HOME/.claude/cc-worklist-archive.json}"
+ML=ok
+if [ ! -f "$WLF" ]; then ML=no-store; WLF=/dev/null
+elif ! jq -e 'type == "object"' "$WLF" >/dev/null 2>&1; then ML=unreadable; WLF=/dev/null
+fi
+# an archive that is missing or torn only costs the marks it held
+if [ ! -f "$ARF" ] || ! jq -e 'type == "object"' "$ARF" >/dev/null 2>&1; then ARF=/dev/null; fi
+HINT="$(printf '%s' "$PROOT" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')"
+
+OUT="$(jq -n -c --arg root "$PROOT" --arg hint "$HINT" --arg planfile "$PLANFILE" --arg mylist0 "$ML" \
+  --argjson now "$NOW" --argjson stalledDays "$SD" \
+  --rawfile storiesraw "$SF" --rawfile flowsraw "$FF" --rawfile todoraw "$TF" \
+  --slurpfile store "$WLF" --slurpfile arch "$ARF" --slurpfile branches <(branch_stream) \
+  "$PM_DEFS$PM_STATUS")" || refuse "couldn't read the plan's files"
+[ -n "$OUT" ] || refuse "couldn't read the plan's files"
+
+if [ -n "$JSON" ]; then
+  printf '%s\n' "$OUT"
+else
+  printf '%s' "$OUT" | jq -r "$PM_WORDS"
+fi
+exit 0

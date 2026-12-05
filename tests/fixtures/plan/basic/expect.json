@@ -1,0 +1,32 @@
+{
+  "plan": "ok",
+  "mylist": "ok",
+  "stories": [
+    {"id":"US-001","area":"Checkout","stage":"verified","sub":null,"stalled":false,
+     "rows":[{"box":"x","mark":"you","live":false},{"box":"x","mark":"you","live":false},{"box":"x","mark":"you","live":false}]},
+    {"id":"US-002","area":"Checkout","stage":"toverify","sub":null,"stalled":false,
+     "rows":[{"box":"x","mark":"none","live":false},{"box":"x","mark":"none","live":false},{"box":"x","mark":"you","live":false}]},
+    {"id":"US-003","area":"Checkout","stage":"progress","sub":null,"stalled":true,
+     "rows":[{"box":"x","mark":"none","live":false},{"box":" ","mark":"none","live":false}]},
+    {"id":"US-004","area":"Checkout","stage":"planned","sub":null,"stalled":false,
+     "rows":[{"box":" ","mark":"none","live":false}]},
+    {"id":"US-005","area":"Checkout","stage":"scoped","sub":null,"stalled":false,"rows":[]},
+    {"id":"US-006","area":"Admin","stage":"toverify","sub":"live","stalled":false,
+     "rows":[{"box":"~","mark":"none","live":true}]},
+    {"id":"US-007","area":"Admin","stage":"toverify","sub":"run","stalled":false,
+     "rows":[{"box":"x","mark":"run","live":false}]},
+    {"id":"US-008","area":"Admin","stage":"toverify","sub":null,"stalled":false,
+     "rows":[{"box":"x","mark":"gone","live":false}]}
+  ],
+  "flows": [
+    {"id":"F-01","title":"Guest books and pays","stage":"toverify","sub":"live",
+     "stories":["US-001","US-002","US-003"],"unknown":[]},
+    {"id":"F-02","title":"Owner refunds","stage":"scoped","sub":null,
+     "stories":["US-007","US-050"],"unknown":["US-050"]}
+  ],
+  "counts": {"stories":8,"scoped":1,"planned":1,"progress":1,"toverify":4,"verified":1,
+             "stalled":1,"flows":2,"checks":12,"toClick":7},
+  "noId": 1,
+  "unlinked": ["Fix the flaky date test (tests)","REQ-7: An id whose prefix the plan doesn't use (misc)"],
+  "orphans": ["US-099"]
+}

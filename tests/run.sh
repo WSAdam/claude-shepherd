@@ -550,6 +550,9 @@ echo ""
 echo "== bash: a checklist run's reports -- done and blocked for the run and item a brief names, refusals, the record core.parseRunReport reads (cc-run.sh) =="
 bash "$DIR/checklist-run.test.sh" || fail=1
 echo ""
+echo "== bash: the project plan -- each story's stage from the TODO.md lines that lead with its id and Adam's own My List marks, archive included; read-only; a session reads only its own project (cc-pm.sh) =="
+bash "$DIR/pm.test.sh" || fail=1
+echo ""
 echo "== lua: Run selected -- a run of what can run, each item's tab opened with its brief typed in (never a key), the box or its own session's report, Adam's checkmark by the run, one run per repo, live-run / Stop (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/worklist-runner.test.lua" || fail=1
 echo ""

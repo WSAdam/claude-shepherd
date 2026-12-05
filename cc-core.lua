@@ -16344,6 +16344,39 @@ function M.userStoryWellFormed(text)
      and s:find("so that", 1, true) ~= nil
 end
 
+-- ---- The project plan (2026-12-05) ------------------------------------------------------------
+-- Adam has no project manager, so a project's plan is its own files: stories that lead with an
+-- id (`- US-012: As a guest, ...`), journeys in spec/product/flows.md (`## F-01 ...`), and each
+-- story's acceptance checks as the TODO.md lines that LEAD with its id (`- [ ] US-012: ...`).
+-- A story's stage is derived from those checks and from Adam's own My List marks by cc-pm.sh
+-- (`status --json`), the ONE place that rule lives; the /pm skill and the panel both read it.
+--
+-- The ids a text leads with, as written: "US-012, US-020: rest" -> { "US-012", "US-020" }. An
+-- id is 1-10 capitals/digits starting with a capital, a hyphen, 1-6 digits; the list ends in a
+-- colon followed by a space, a tab or the end. An id named later in the line is no link. The
+-- same grammar as cc-pm.sh's LEADRE -- KEEP IN SYNC (tests/fixtures/plan-lines.tsv holds both).
+function M.planLeadIds(text)
+  if type(text) ~= "string" then return {} end
+  local out, pos = {}, 1
+  while true do
+    local a, b = text:find("^[A-Z][A-Z0-9]*%-[0-9]+", pos)
+    if not a then return {} end
+    local id = text:sub(a, b)
+    local head, digits = id:match("^(.-)%-([0-9]+)$")
+    if #head > 10 or #digits > 6 then return {} end
+    out[#out + 1] = id
+    pos = b + 1
+    if text:sub(pos, pos) == ":" then
+      local nx = text:sub(pos + 1, pos + 1)
+      if nx == "" or nx == " " or nx == "\t" then return out end
+      return {}
+    end
+    local _, e = text:find("^[ \t]*,[ \t]*", pos)
+    if not e then return {} end
+    pos = e + 1
+  end
+end
+
 -- A cheap, stable content hash (32-bit djb2) for the on-disk file -- the panel echoes the
 -- hash it loaded and the save handler refuses to write if the file changed underneath
 -- (an external edit), so a stale panel can't silently clobber it. Pure. NB: this is a
