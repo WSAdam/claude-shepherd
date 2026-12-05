@@ -117,12 +117,35 @@ newhook_repo() {
   cp "$ROOT"/install.sh "$ROOT"/uninstall.sh "$ROOT"/Makefile "$ROOT"/cc-*.sh "$ROOT"/cc-core.lua \
      "$ROOT"/cc-scrub.js "$ROOT"/claude-dashboard.lua "$d/"
   [ -r "$ROOT/SHIPPED" ] && cp "$ROOT/SHIPPED" "$d/"
+  # 2026-12-05: SHIPPED lists skill files too (skills/<name>/...), and the installer stops on a
+  # listed file the checkout lacks
+  [ -d "$ROOT/skills" ] && cp -R "$ROOT/skills" "$d/"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/cc-newhook.sh"
   printf 'cc-newhook.sh         claude hook\n' >> "$d/SHIPPED"
   jq '.hooks.Stop[0].hooks += [{type: "command", command: "bash \"$HOME/.claude/cc-newhook.sh\" stop"}]
       | .hooks.StopFailure += [{matcher: "rate_limit", hooks: [
           {type: "command", command: "bash \"$HOME/.claude/cc-newhook.sh\" ratelimit"}]}]' \
     "$ROOT/settings-hooks.json" > "$d/settings-hooks.json"
+  printf '%s' "$d"
+}
+
+# newskill_repo <dir> - a copy of this checkout's installer that ships ONE skill more than the real
+# one (2026-12-05): skills/demo/, a SKILL.md carrying Shepherd's marker plus one reference file,
+# each listed in SHIPPED with the `skill` tag -- the reference FIRST, so nothing can lean on the
+# order. It stands in for a release that ships a skill, so the mechanism is tested on its own.
+# Echoes <dir>.
+newskill_repo() {
+  local d="$1"
+  mkdir -p "$d/skills/demo/references"
+  cp "$ROOT"/install.sh "$ROOT"/uninstall.sh "$ROOT"/Makefile "$ROOT"/cc-*.sh "$ROOT"/cc-core.lua \
+     "$ROOT"/cc-scrub.js "$ROOT"/claude-dashboard.lua "$ROOT"/settings-hooks.json "$d/"
+  [ -r "$ROOT/SHIPPED" ] && cp "$ROOT/SHIPPED" "$d/"
+  [ -d "$ROOT/skills" ] && cp -R "$ROOT/skills/." "$d/skills/"
+  printf '%s\n' '---' 'name: demo' 'description: a demo skill' '---' \
+    '<!-- shepherd-skill: installed by Claude Shepherd; its uninstall removes it -->' '' '# Demo' \
+    > "$d/skills/demo/SKILL.md"
+  printf '%s\n' '# A reference' > "$d/skills/demo/references/a.md"
+  printf 'skills/demo/references/a.md  skill\nskills/demo/SKILL.md          skill\n' >> "$d/SHIPPED"
   printf '%s' "$d"
 }
 

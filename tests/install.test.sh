@@ -1040,12 +1040,81 @@ make -C "$NH" --no-print-directory install CLAUDE_DIR="$NMC" HS_DIR="$NMH" NO_TA
 [ -x "$NMC/cc-newhook.sh" ] && got=yes || got=no
 assert_eq "make install ships a script added to SHIPPED, executable" "yes" "$got"
 
+# ---- shipping a skill (2026-12-05) ----
+# The repo shipped no skills, and couldn't: SHIPPED's files are copied by basename into ~/.claude,
+# so skills/pm/SKILL.md could only have landed as ~/.claude/SKILL.md. A file tagged `skill` now
+# goes to the same path under ~/.claude, by both installers, and a same-named skill that isn't
+# Shepherd's (no shepherd-skill marker in its SKILL.md, or a symlinked folder) is never written into.
+skill_tagged() { awk '$1 ~ /^[A-Za-z0-9]/ { for (i = 2; i <= NF; i++) if ($i == "skill") { print $1; next } }' "$1/SHIPPED" | LC_ALL=C sort; }
+skills_in() { (cd "$1" 2>/dev/null && [ -d skills ] && find skills -type f | LC_ALL=C sort); }
+NS="$(newskill_repo "$TMP/newskill-repo")"
+SC="$TMP/skill-claude"; SHS="$TMP/skill-hs"
+CC_INSTALL_CLAUDE_DIR="$SC" CC_INSTALL_HS_DIR="$SHS" CC_INSTALL_NO_APP=1 bash "$NS/install.sh" >"$TMP/skill.out" 2>&1
+assert_eq "install.sh with a skill in SHIPPED: exit 0" "0" "$?"
+assert_eq "install.sh copies exactly the files SHIPPED tags skill, to the same path under ~/.claude" \
+  "$(skill_tagged "$NS")" "$(skills_in "$SC")"
+cmp -s "$NS/skills/demo/SKILL.md" "$SC/skills/demo/SKILL.md" \
+  && cmp -s "$NS/skills/demo/references/a.md" "$SC/skills/demo/references/a.md" && got=same || got=differ
+assert_eq "...byte for byte" "same" "$got"
+assert_eq "...never as a loose file in ~/.claude" "absent" \
+  "$({ [ -e "$SC/SKILL.md" ] || [ -e "$SC/a.md" ]; } && echo present || echo absent)"
+assert_eq "...leaving no temp files behind" "" "$(find "$SC/skills" -name '.*' -type f)"
+before="$(cd "$SC" && find skills -type f -exec cksum {} + | LC_ALL=C sort)"
+CC_INSTALL_CLAUDE_DIR="$SC" CC_INSTALL_HS_DIR="$SHS" CC_INSTALL_NO_APP=1 bash "$NS/install.sh" >/dev/null 2>&1
+assert_eq "a re-run changes no skill file" "$before" "$(cd "$SC" && find skills -type f -exec cksum {} + | LC_ALL=C sort)"
+SMC="$TMP/skill-make-claude"; SMH="$TMP/skill-make-hs"; mkdir -p "$SMC" "$SMH"
+make -C "$NS" --no-print-directory install CLAUDE_DIR="$SMC" HS_DIR="$SMH" NO_TAB_BRIDGE=1 >"$TMP/skill-make.out" 2>&1
+assert_eq "make install with a skill in SHIPPED: exit 0" "0" "$?"
+assert_eq "make install copies the same skill files" "$(skill_tagged "$NS")" "$(skills_in "$SMC")"
+assert_eq "...and wires nothing (it still never writes settings.json)" "absent" \
+  "$([ -e "$SMC/settings.json" ] && echo present || echo absent)"
+# someone else's skill of the same name
+FC="$TMP/foreign-claude"; mkdir -p "$FC/skills/demo"
+printf '%s\n' '---' 'name: demo' '---' 'my own demo skill' > "$FC/skills/demo/SKILL.md"
+theirs="$(cksum < "$FC/skills/demo/SKILL.md")"
+CC_INSTALL_CLAUDE_DIR="$FC" CC_INSTALL_HS_DIR="$TMP/foreign-hs" CC_INSTALL_NO_APP=1 bash "$NS/install.sh" >"$TMP/foreign.out" 2>&1
+assert_eq "a same-named skill that isn't Shepherd's: the install still completes" "0" "$?"
+assert_eq "...their SKILL.md is left byte for byte" "$theirs" "$(cksum < "$FC/skills/demo/SKILL.md")"
+assert_eq "...and gains no file of ours" "skills/demo/SKILL.md" "$(skills_in "$FC")"
+assert_eq "...and the install says it left that skill alone" "1" "$(grep -c "isn't Shepherd's" "$TMP/foreign.out")"
+exists "...while everything else is installed" "$FC/cc-lib.sh"
+make -C "$NS" --no-print-directory install CLAUDE_DIR="$FC" HS_DIR="$TMP/foreign-hs" NO_TAB_BRIDGE=1 >/dev/null 2>&1
+assert_eq "make install leaves that skill alone too" "$theirs" "$(cksum < "$FC/skills/demo/SKILL.md")"
+# a skill folder that is a symlink (a skill kept in someone's own repo) is never written through,
+# even when the SKILL.md behind it carries the marker
+LC="$TMP/link-claude"; mkdir -p "$LC/skills" "$TMP/elsewhere"
+cp "$NS/skills/demo/SKILL.md" "$TMP/elsewhere/SKILL.md"
+ln -s "$TMP/elsewhere" "$LC/skills/demo"
+CC_INSTALL_CLAUDE_DIR="$LC" CC_INSTALL_HS_DIR="$TMP/link-hs" CC_INSTALL_NO_APP=1 bash "$NS/install.sh" >/dev/null 2>&1
+assert_eq "a symlinked skill folder is never written through" "SKILL.md" "$(ls "$TMP/elsewhere" | tr '\n' ' ' | sed 's/ $//')"
+# the checkout itself: a listed skill file that is missing, a SKILL.md with no marker, a path outside skills/<name>/
+NS2="$(newskill_repo "$TMP/newskill-missing")"; rm "$NS2/skills/demo/references/a.md"
+CC_INSTALL_CLAUDE_DIR="$TMP/skill-missing-claude" CC_INSTALL_HS_DIR="$TMP/skill-missing-hs" CC_INSTALL_NO_APP=1 \
+  bash "$NS2/install.sh" >"$TMP/skill-missing.out" 2>&1
+rc=$?
+assert_eq "a checkout missing a listed skill file fails the install, naming it, having copied nothing" "stopped" \
+  "$([ "$rc" -ne 0 ] && grep -q 'skills/demo/references/a.md is missing' "$TMP/skill-missing.out" && [ ! -e "$TMP/skill-missing-claude/cc-lib.sh" ] && echo stopped || echo ran)"
+NS3="$(newskill_repo "$TMP/newskill-nomark")"
+printf '%s\n' '---' 'name: demo' '---' 'no marker here' > "$NS3/skills/demo/SKILL.md"
+CC_INSTALL_CLAUDE_DIR="$TMP/skill-nomark-claude" CC_INSTALL_HS_DIR="$TMP/skill-nomark-hs" CC_INSTALL_NO_APP=1 \
+  bash "$NS3/install.sh" >"$TMP/skill-nomark.out" 2>&1
+rc=$?
+assert_eq "a shipped SKILL.md without the marker fails the install (a later install couldn't tell it was ours)" "stopped" \
+  "$([ "$rc" -ne 0 ] && grep -q 'shepherd-skill' "$TMP/skill-nomark.out" && [ ! -e "$TMP/skill-nomark-claude/cc-lib.sh" ] && echo stopped || echo ran)"
+NS4="$(newskill_repo "$TMP/newskill-badpath")"
+printf 'cc-core.lua  skill\n' >> "$NS4/SHIPPED"
+CC_INSTALL_CLAUDE_DIR="$TMP/skill-badpath-claude" CC_INSTALL_HS_DIR="$TMP/skill-badpath-hs" CC_INSTALL_NO_APP=1 \
+  bash "$NS4/install.sh" >"$TMP/skill-badpath.out" 2>&1
+assert_eq "a skill-tagged file outside skills/<name>/ fails the install" "stopped" \
+  "$([ "$?" -ne 0 ] && [ ! -e "$TMP/skill-badpath-claude/cc-lib.sh" ] && echo stopped || echo ran)"
+
 # ---- one list of shipped files (2026-09-28) ----
 # The same file list was written out five times (the Makefile, both CLAUDE_FILES, the hygiene
 # test, core.OUR_HOOK_SCRIPTS), so a new script could be copied by one installer and not the other,
 # or copied and never removed. SHIPPED is the one list; these hold everything else to it.
 shipped() { awk -v t="$1" '$1 ~ /^[A-Za-z0-9]/ { for (i = 2; i <= NF; i++) if ($i == t) { print $1; next } }' "$ROOT/SHIPPED" 2>/dev/null | LC_ALL=C sort; }
-listing() { (cd "$1" && ls -1 | grep -v -e '^settings\.json' -e '^cc-config\.json' -e '^CLAUDE\.md$' -e '^init\.lua$' | LC_ALL=C sort); }
+# (2026-12-05: skills/ holds the files tagged `skill`, held to the list just below)
+listing() { (cd "$1" && ls -1 | grep -v -e '^settings\.json' -e '^cc-config\.json' -e '^CLAUDE\.md$' -e '^init\.lua$' -e '^skills$' | LC_ALL=C sort); }
 assert_eq "SHIPPED names the files that go to ~/.claude" "yes" "$([ -n "$(shipped claude)" ] && echo yes || echo no)"
 missing_src=""
 for f in $(shipped claude) $(shipped hs); do [ -r "$ROOT/$f" ] || missing_src="$missing_src $f"; done
@@ -1054,6 +1123,11 @@ assert_eq "install.sh copies exactly SHIPPED's ~/.claude files" "$(shipped claud
 assert_eq "install.sh copies exactly SHIPPED's ~/.hammerspoon files" "$(shipped hs)" "$(listing "$DF/hs")"
 assert_eq "make install copies exactly SHIPPED's ~/.claude files" "$(shipped claude)" "$(listing "$MI/claude")"
 assert_eq "make install copies exactly SHIPPED's ~/.hammerspoon files" "$(shipped hs)" "$(listing "$MI/hs")"
+missing_src=""
+for f in $(shipped skill); do [ -r "$ROOT/$f" ] || missing_src="$missing_src $f"; done
+assert_eq "every skill file SHIPPED names is in the checkout" "" "$missing_src"
+assert_eq "install.sh copies exactly SHIPPED's skill files" "$(shipped skill)" "$(skills_in "$DF/claude")"
+assert_eq "make install copies exactly SHIPPED's skill files" "$(shipped skill)" "$(skills_in "$MI/claude")"
 wired="$(jq -r '[.hooks[][].hooks[].command | capture("(?<n>cc-[a-z-]+\\.sh)").n] | unique | .[]' "$ROOT/settings-hooks.json")"
 assert_eq "the scripts settings-hooks.json wires are exactly SHIPPED's hooks" "$(shipped hook)" "$wired"
 

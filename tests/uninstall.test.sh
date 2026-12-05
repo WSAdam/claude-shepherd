@@ -209,4 +209,38 @@ for f in $(cd "$NH" && ls -1 cc-*.sh cc-core.lua claude-dashboard.lua); do
 done
 assert_eq "...and every other file it shipped" "" "$left"
 
+# ---- skills (2026-12-05) ----
+# A release can ship a skill (SHIPPED's `skill` tag -> ~/.claude/skills/<name>/...). The uninstall
+# takes out exactly those files and the folders they leave empty -- never a skill Shepherd didn't
+# install, never a file the user added beside ours, never skills/ itself.
+NS="$(newskill_repo "$TMP/newskill-repo")"
+C4="$TMP/claude4"; H4="$TMP/hs4"; mkdir -p "$C4/skills/mine"
+printf 'mine\n' > "$C4/skills/mine/SKILL.md"
+CC_INSTALL_CLAUDE_DIR="$C4" CC_INSTALL_HS_DIR="$H4" bash "$NS/install.sh" >/dev/null 2>&1
+assert_eq "(fixture: the install put the skill in)" "yes" \
+  "$([ -e "$C4/skills/demo/SKILL.md" ] && [ -e "$C4/skills/demo/references/a.md" ] && echo yes || echo no)"
+CC_INSTALL_CLAUDE_DIR="$C4" CC_INSTALL_HS_DIR="$H4" CC_UNINSTALL_APP_DIR="$A" CC_CODE_CLI="$FAKE" \
+  bash "$NS/uninstall.sh" >/dev/null 2>&1
+assert_eq "uninstall removes the skill it installed, folder and all" "gone" \
+  "$([ -e "$C4/skills/demo" ] && echo there || echo gone)"
+assert_eq "...leaves the user's own skill alone" "mine" "$(cat "$C4/skills/mine/SKILL.md" 2>/dev/null)"
+assert_eq "...and never removes skills/ itself" "there" "$([ -d "$C4/skills" ] && echo there || echo gone)"
+# a file the user added inside our skill's folder stays, and so does the folder
+C5="$TMP/claude5"; H5="$TMP/hs5"
+CC_INSTALL_CLAUDE_DIR="$C5" CC_INSTALL_HS_DIR="$H5" bash "$NS/install.sh" >/dev/null 2>&1
+printf 'my notes\n' > "$C5/skills/demo/notes.md"
+CC_INSTALL_CLAUDE_DIR="$C5" CC_INSTALL_HS_DIR="$H5" CC_UNINSTALL_APP_DIR="$A" CC_CODE_CLI="$FAKE" \
+  bash "$NS/uninstall.sh" >/dev/null 2>&1
+assert_eq "a file the user added inside the skill's folder survives the uninstall" "notes.md" \
+  "$(cd "$C5/skills/demo" 2>/dev/null && find . -type f | sed 's|^\./||' | tr '\n' ' ' | sed 's/ $//')"
+# someone else's skill of the same name: never ours to remove
+C6="$TMP/claude6"; H6="$TMP/hs6"; mkdir -p "$C6/skills/demo/references"
+printf '%s\n' '---' 'name: demo' '---' 'my own demo skill' > "$C6/skills/demo/SKILL.md"
+printf 'theirs\n' > "$C6/skills/demo/references/a.md"
+CC_INSTALL_CLAUDE_DIR="$C6" CC_INSTALL_HS_DIR="$H6" bash "$NS/install.sh" >/dev/null 2>&1
+CC_INSTALL_CLAUDE_DIR="$C6" CC_INSTALL_HS_DIR="$H6" CC_UNINSTALL_APP_DIR="$A" CC_CODE_CLI="$FAKE" \
+  bash "$NS/uninstall.sh" >/dev/null 2>&1
+assert_eq "a same-named skill that isn't Shepherd's survives install and uninstall, every file" \
+  "my own demo skill|theirs" "$(tail -1 "$C6/skills/demo/SKILL.md" 2>/dev/null)|$(cat "$C6/skills/demo/references/a.md" 2>/dev/null)"
+
 finish

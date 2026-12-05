@@ -175,6 +175,79 @@ if [ -z "$CLAUDE_FILES" ] || [ -z "$HS_FILES" ] || [ -z "$HOOK_RE" ]; then
   exit 1
 fi
 
+# Skills (2026-12-05): a SHIPPED file tagged `skill` is skills/<name>/..., and goes to the SAME
+# path under ~/.claude (the files above are copied by basename, which would have dropped a
+# SKILL.md loose into ~/.claude). Whose a skill folder is, is said by the marker below in its
+# installed SKILL.md: a ~/.claude/skills/<name> that has a SKILL.md without it (someone's own skill
+# of that name) or that is a symlink (a skill kept in its author's repo) is never written into,
+# and uninstall.sh never removes it.
+SKILL_MARK="shepherd-skill"
+SKILL_FILES=""
+[ -r "$HERE/SHIPPED" ] && SKILL_FILES="$(shipped skill | tr '\n' ' ')"
+skill_root() { printf '%s' "$1" | cut -d/ -f1-2; }   # skills/<name>
+# The checkout's side, checked before anything is copied: every listed file is there and is
+# skills/<name>/..., and each skill's own SKILL.md is listed and carries the marker -- without it
+# the NEXT install would take Shepherd's own skill for someone else's and stop updating it.
+skills_precheck() {
+  local f root seen=" "
+  for f in $SKILL_FILES; do
+    case "$f" in
+      skills/*/*) ;;
+      *) echo "❌ SHIPPED tags $f as a skill, but a skill file is skills/<name>/... — aborting before touching anything."
+         return 1 ;;
+    esac
+    if [ ! -r "$HERE/$f" ]; then
+      echo "❌ $f is missing from the checkout ($HERE) — aborting before touching anything."
+      return 1
+    fi
+    root="$(skill_root "$f")"
+    case "$seen" in *" $root "*) continue ;; esac
+    seen="$seen$root "
+    case " $SKILL_FILES " in
+      *" $root/SKILL.md "*) ;;
+      *) echo "❌ SHIPPED lists files of $root but not $root/SKILL.md — aborting before touching anything."
+         return 1 ;;
+    esac
+    if ! grep -q "$SKILL_MARK" "$HERE/$root/SKILL.md" 2>/dev/null; then
+      echo "❌ $root/SKILL.md lacks the $SKILL_MARK marker (a later install couldn't tell the skill was Shepherd's) — aborting before touching anything."
+      return 1
+    fi
+  done
+  return 0
+}
+# Copy them, each skill's SKILL.md first so an interrupted install is still recognisably ours.
+install_skills() {
+  local f root dst ours=" " theirs=" " ordered=""
+  for f in $SKILL_FILES; do [ "$f" = "$(skill_root "$f")/SKILL.md" ] && ordered="$ordered $f"; done
+  for f in $SKILL_FILES; do [ "$f" = "$(skill_root "$f")/SKILL.md" ] || ordered="$ordered $f"; done
+  for f in $ordered; do
+    root="$(skill_root "$f")"; dst="$CLAUDE_DIR/$root"
+    case "$ours$theirs" in
+      *" $root "*) ;;
+      *)
+        if [ -L "$dst" ] || { [ -e "$dst/SKILL.md" ] && ! grep -q "$SKILL_MARK" "$dst/SKILL.md" 2>/dev/null; }; then
+          theirs="$theirs$root "
+          echo "⚠️  $dst exists and isn't Shepherd's — left alone (Shepherd's skill of that name was not installed)"
+        else
+          ours="$ours$root "
+        fi ;;
+    esac
+    case "$theirs" in *" $root "*) continue ;; esac
+    mkdir -p "$CLAUDE_DIR/$(dirname "$f")" \
+      && install_file "$HERE/$f" "$CLAUDE_DIR/$(dirname "$f")" \
+      || { echo "❌ couldn't copy $f -> $CLAUDE_DIR/$(dirname "$f")"; return 1; }
+  done
+  [ "$ours" = " " ] || echo "✅ copied skills -> $CLAUDE_DIR/skills/ ($(printf '%s' "$ours" | sed 's|skills/||g; s|^ *||; s| *$||'))"
+  return 0
+}
+# `install.sh --skills-only`: just the skills -- `make install`'s share of that job, so the rule
+# above lives in one place. Copies nothing else and never touches settings.json.
+if [ "${1:-}" = "--skills-only" ]; then
+  skills_precheck || exit 1
+  install_skills || exit 1
+  exit 0
+fi
+
 # 0. Every file we ship must be in the checkout, or we'd wire a hook to a file that
 # doesn't exist (2026-09-15: a missing cc-ask.sh printed "copied" and "install complete").
 for f in $CLAUDE_FILES $HS_FILES settings-hooks.json; do
@@ -183,6 +256,7 @@ for f in $CLAUDE_FILES $HS_FILES settings-hooks.json; do
     exit 1
   fi
 done
+skills_precheck || exit 1
 
 # 1. Pre-flight test gate — nothing below this line runs if the suite is red.
 run_test_gate
@@ -197,6 +271,8 @@ for f in $HS_FILES; do
   install_file "$HERE/$f" "$HS_DIR" || { echo "❌ couldn't copy $f -> $HS_DIR"; exit 1; }
 done
 echo "✅ copied hook scripts + core -> $CLAUDE_DIR ; dashboard -> $HS_DIR"
+# 2b. Skills -> ~/.claude/skills/<name>/ (never into a same-named skill that isn't Shepherd's)
+install_skills || exit 1
 
 # Follow a symlink chain to the real file (a dotfiles-managed settings.json is a link;
 # 2026-09-15: renaming over the link replaced it with a plain file and the dotfiles copy

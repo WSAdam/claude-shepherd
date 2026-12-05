@@ -3,6 +3,9 @@
 # settings-hooks.json wires. install.sh, uninstall.sh, the Makefile's install target and the tests
 # all read this list; core.OUR_HOOK_SCRIPTS names the same hooks (tests/core.test.lua checks).
 # Shipping a new script is one line here (plus its wiring in settings-hooks.json for a hook).
+# A file tagged `skill` is skills/<name>/<file> (a Claude Code skill), one line per file, and goes
+# to the same path under ~/.claude; its SKILL.md carries the shepherd-skill marker, which is how
+# the installers tell Shepherd's skill from someone's own of the same name (2026-12-05).
 cc-lib.sh             claude
 cc-status.sh          claude hook
 cc-approve.sh         claude hook

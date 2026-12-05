@@ -52,6 +52,9 @@ install:
 		case "$$f" in *.sh) chmod +x "$(CLAUDE_DIR)/$$f" ;; esac; \
 	done
 	@echo "✅ copied hook scripts + core -> $(CLAUDE_DIR)/"
+# Skills (SHIPPED's `skill` tag -> $(CLAUDE_DIR)/skills/<name>/...) go through install.sh, so the
+# rule for a same-named skill that isn't Shepherd's lives in one place. It copies nothing else.
+	@CC_INSTALL_CLAUDE_DIR="$(CLAUDE_DIR)" CC_INSTALL_HS_DIR="$(HS_DIR)" bash install.sh --skills-only
 	@[ -n "$(NO_TAB_BRIDGE)" ] || $(MAKE) --no-print-directory tab-bridge
 
 # The Shepherd companion VS Code extension (vscode-bridge/): packaged with plain zip and

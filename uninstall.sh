@@ -100,6 +100,39 @@ for f in $CLAUDE_FILES; do rm -f "$CLAUDE_DIR/$f"; done
 for f in $HS_FILES; do rm -f "$HS_DIR/$f"; done
 echo "✅ removed Shepherd's scripts from $CLAUDE_DIR and the dashboard from $HS_DIR"
 
+# 2b. The skills install.sh copied (SHIPPED's `skill` tag -> ~/.claude/skills/<name>/...): only a
+# folder whose SKILL.md carries Shepherd's marker, only the files SHIPPED lists, then the folders
+# that leaves empty. A same-named skill that isn't Shepherd's, a symlinked one, a file the user
+# added beside ours and skills/ itself all stay. Whose each folder is, is settled before
+# anything is removed: the marker goes with the SKILL.md.
+SKILL_FILES="$(shipped skill | tr '\n' ' ')"
+skill_ours=" "; skill_theirs=" "
+for f in $SKILL_FILES; do
+  case "$f" in skills/*/*) ;; *) continue ;; esac
+  root="$(printf '%s' "$f" | cut -d/ -f1-2)"
+  case "$skill_ours$skill_theirs" in *" $root "*) continue ;; esac
+  if [ ! -L "$CLAUDE_DIR/$root" ] && grep -q 'shepherd-skill' "$CLAUDE_DIR/$root/SKILL.md" 2>/dev/null; then
+    skill_ours="$skill_ours$root "
+  else
+    skill_theirs="$skill_theirs$root "
+    [ ! -e "$CLAUDE_DIR/$root" ] || echo "⚠️  $CLAUDE_DIR/$root isn't Shepherd's — left alone"
+  fi
+done
+for f in $SKILL_FILES; do
+  root="$(printf '%s' "$f" | cut -d/ -f1-2)"
+  case "$skill_ours" in *" $root "*) rm -f "$CLAUDE_DIR/$f" ;; esac
+done
+for f in $SKILL_FILES; do
+  root="$(printf '%s' "$f" | cut -d/ -f1-2)"
+  case "$skill_ours" in *" $root "*) ;; *) continue ;; esac
+  d="$(dirname "$f")"
+  while [ "$d" != "skills" ] && [ "$d" != "." ] && [ "$d" != "/" ]; do
+    rmdir "$CLAUDE_DIR/$d" 2>/dev/null || break
+    d="$(dirname "$d")"
+  done
+done
+[ "$skill_ours" = " " ] || echo "✅ removed Shepherd's skills from $CLAUDE_DIR/skills"
+
 # 3. The dofile line (any live line loading the dashboard), keeping everything else.
 if [ -f "$INIT" ] && grep -v '^[[:space:]]*--' "$INIT" | grep -Fq "claude-dashboard.lua"; then
   real="$(resolve_link "$INIT")"
