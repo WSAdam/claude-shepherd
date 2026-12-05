@@ -34,7 +34,7 @@ function slice(startNeedle, endNeedle) {
   return src.slice(i, j + endNeedle.length);
 }
 const NAMES = ["planArr", "storyLeadId", "storyBody", "planChipHtml", "planCountText", "planCheckBadge",
-               "planChecksHtml", "planSummaryText", "planNotes"];
+               "planChecksHtml", "planSummaryText", "planNotes", "planBadge"];
 const parts = [];
 let missing = [];
 NAMES.forEach(function (n) {
@@ -124,5 +124,16 @@ check("a project My List hasn't imported says nothing can read Verified",
 check("stories with no ids are told how to get a plan, in words, never a button",
   P.planNotes({ plan: "no-ids", mylist: "ok", counts: {}, noId: ["a", "b"] }).join(" ").indexOf("/pm init") >= 0);
 eq("no answer yet: no notes", P.planNotes(null).length, 0);
+
+// ---- the chip on the project card (it.plan, stamped by FX.stepPlan from core.planBadge) ----
+const card = P.planBadge({ plan: { label: "📐 1/6 ✔ · 1 stalled", tip: 'Plan: 1 of 6 stories verified. Stalled 7+ days: US-003 "x" <y>.' } });
+check("a card with a plan shows its chip", card.indexOf('class="plan-b"') >= 0 && card.indexOf("📐 1/6 ✔ · 1 stalled") >= 0);
+check("...its tooltip escaped", card.indexOf('<y>') < 0 && card.indexOf("&quot;x&quot; &lt;y&gt;") >= 0);
+check("...a label that came from a project's files is escaped too",
+  P.planBadge({ plan: { label: "<img src=x>" } }).indexOf("<img") < 0);
+eq("a card with no plan shows none", P.planBadge({ key: "k" }), "");
+eq("a plan with no label shows none", P.planBadge({ plan: {} }), "");
+eq("a plan that isn't one shows none", P.planBadge({ plan: "📐" }), "");
+eq("no card: none", P.planBadge(null), "");
 
 finish();

@@ -2167,6 +2167,16 @@ do
         src:find("PLAN.key = key; PLAN.data = plan || null;\n      if(STORIES.editing) return;", 1, true) ~= nil)
   check("plan: a stage's label and class come from the fixed table only",
         src:find('if(typeof st !== "string" || !PLAN_STAGE.hasOwnProperty(st)) return "";', 1, true) ~= nil)
+  -- the chip on the card (tests/plan-panel.test.lua runs the tick for real)
+  check("plan: the card's badges include the plan chip", src:find("b += planBadge(it);", 1, true) ~= nil)
+  check("plan: the tick stamps it, guarded like its neighbours",
+        src:find("pcall(FX.stepPlan, list, cfg)", 1, true) ~= nil)
+  local stepSrc = src:match("function FX%.stepPlan%(list, cfg%).-\nend\n") or ""
+  check("plan: FX.stepPlan exists", stepSrc ~= "")
+  check("plan: the tick's step runs nothing synchronously", stepSrc:find("hs.execute", 1, true) == nil
+        and stepSrc:find("FX.readFile", 1, true) == nil and stepSrc:find("io.open", 1, true) == nil)
+  check("plan: it refreshes on My List's cache identity and on a plan file's mtime, on a timer",
+        stepSrc:find("FX._wlCache ~= T.src", 1, true) ~= nil and stepSrc:find("FX.PLAN_MTIME_EVERY", 1, true) ~= nil)
   -- CLAUDE.md: never type a slash command into a tab. The hint to run /pm is words on the tab.
   check("plan: nothing in the panel sends or types /pm",
         src:find('send("pm', 1, true) == nil and src:find('"/pm ', 1, true) == nil)

@@ -16401,6 +16401,7 @@ end
 -- exist only on the branch of the worktree it is in -- that worktree's, flagged. Returns
 -- path, branchOnly (or nil). `exists` is FX.fileExists.
 M.PLAN_STORIES_REL = "/spec/product/user-stories.md"
+M.PLAN_FLOWS_REL = "/spec/product/flows.md"
 function M.planStoriesFile(root, wtRoot, exists)
   if type(root) ~= "string" or root == "" or type(exists) ~= "function" then return nil end
   local main = root .. M.PLAN_STORIES_REL
@@ -16507,6 +16508,53 @@ function M.planFetchStep(entry, now, ttl, deadline)
   if entry.stale then return "start" end
   if tonumber(entry.at) and now - entry.at < (tonumber(ttl) or 15) then return "fresh" end
   return "start"
+end
+
+-- The plan chip on a project card: verified/tracked stories and what has drifted -- stories in
+-- progress whose checks haven't moved in `stalledDays` (judged against `now`, not against when
+-- cc-pm.sh answered: a story stalls by waiting, with no file changing) and ids no story declares.
+-- { label, tip } or nil: no plan, no answer, or no tracked story (a project whose every story
+-- shipped before the plan). Display only -- it is never a source for M.needsYouKind: the My List
+-- review heads-up already says what waits on Adam's click.
+M.PLAN_STALLED_DAYS = 7
+function M.planBadge(plan, now, stalledDays)
+  if type(plan) ~= "table" or plan.plan ~= "ok" or type(plan.stories) ~= "table" then return nil end
+  now = tonumber(now) or 0
+  local days = tonumber(stalledDays)
+  if not days or days < 1 then days = M.PLAN_STALLED_DAYS end
+  local n = { scoped = 0, planned = 0, progress = 0, toverify = 0, verified = 0 }
+  local total, stalled = 0, {}
+  for _, s in ipairs(plan.stories) do
+    if type(s) == "table" and n[s.stage] ~= nil then
+      total = total + 1
+      n[s.stage] = n[s.stage] + 1
+      local last = tonumber(s.last)
+      if s.stage == "progress" and last and (now - last) >= days * 86400 then stalled[#stalled + 1] = tostring(s.id) end
+    end
+  end
+  if total == 0 then return nil end
+  local seen, unknown = {}, {}
+  for _, o in ipairs(type(plan.orphans) == "table" and plan.orphans or {}) do
+    local id = type(o) == "table" and o.id or nil
+    if type(id) == "string" and not seen[id] then seen[id] = true; unknown[#unknown + 1] = id end
+  end
+  table.sort(unknown)
+  local label = "📐 " .. n.verified .. "/" .. total .. " ✔"
+  if #stalled > 0 then label = label .. " · " .. #stalled .. " stalled" end
+  if #unknown > 0 then label = label .. " · " .. #unknown .. (#unknown == 1 and " unknown id" or " unknown ids") end
+  local parts = { n.verified .. " of " .. total .. " stories verified" }
+  local function add(k, word) if n[k] > 0 then parts[#parts + 1] = n[k] .. " " .. word end end
+  add("toverify", "to verify"); add("progress", "in progress"); add("planned", "planned"); add("scoped", "scoped")
+  local tip = "Plan: " .. table.concat(parts, " · ") .. "."
+  if #stalled > 0 then
+    tip = tip .. " Stalled " .. days .. "+ days: " .. table.concat(stalled, ", ", 1, math.min(#stalled, 8))
+      .. (#stalled > 8 and " and " .. (#stalled - 8) .. " more" or "") .. "."
+  end
+  if #unknown > 0 then
+    tip = tip .. " Checks name ids no story declares: " .. table.concat(unknown, ", ", 1, math.min(#unknown, 8))
+      .. (#unknown > 8 and " and " .. (#unknown - 8) .. " more" or "") .. "."
+  end
+  return { label = label, tip = tip .. " The Plan tab has each story." }
 end
 
 -- A cheap, stable content hash (32-bit djb2) for the on-disk file -- the panel echoes the

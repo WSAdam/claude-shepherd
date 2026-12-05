@@ -310,6 +310,12 @@ stage and says what waits on your click and what has drifted (a check naming an 
 declares, a story with no id). The stages come from `cc-pm.sh status`, run in the background; the
 panel never computes one, and a project whose stories carry no ids shows them as before.
 
+A project with a plan also carries a quiet chip on its card, **📐 9/24 ✔**: verified stories out of
+the tracked ones, then anything that has drifted (**2 stalled**: in progress with no check moving
+for `plan.stalledDays` days, 7 by default; **1 unknown id**: a check naming an id no story
+declares). It refreshes when My List or a plan file changes, never on a timer of its own, and it
+never makes a card need you.
+
 It lists the stories grouped by capability area
 (the `##` headings), with **+ Add story** per area; **double-click** a story to edit it inline,
 **✕** to delete it, and an explicit **Save** (staged edits, with an "● unsaved" indicator). A soft

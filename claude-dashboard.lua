@@ -11076,6 +11076,67 @@ function FX.planRefresh(root, onDone)
   end
 end
 
+-- The plan on the cards (2026-12-05): a chip per project -- verified/total and what has drifted
+-- (core.planBadge) -- stamped on every instance of the project as it.plan, the way it.mainRed is.
+-- A quiet tick costs table lookups: an answer is asked for again only when My List's store was
+-- replaced (FX._wlCache's identity: a click of Adam's or a TODO.md import -- one store for every
+-- project, so every answer goes stale) or a plan file's mtime moved, looked at every
+-- FX.PLAN_MTIME_EVERY seconds. A store change waits FX.PLAN_MIN_GAP after a run: a session's
+-- TODO.md edits come in bursts. Each answer is pushed to that project's sessions, so an open Plan
+-- tab repaints itself. No answer (the run failed) = no chip, never an empty plan.
+FX.PLAN_MTIME_EVERY = 15
+FX.PLAN_MIN_GAP = 5
+FX._planTick = { src = nil, keys = {}, mt = {} }   -- src: the My List cache last seen; keys: root -> session keys; mt: root -> { at, sig }
+function FX.planPush(root, data)
+  for _, key in ipairs(FX._planTick.keys[root] or {}) do
+    pcall(function() wv:evaluateJavaScript("window.ccStoriesPlan("
+      .. jsString(key) .. ", " .. (data and hs.json.encode(data) or "null") .. ")") end)
+  end
+end
+function FX.stepPlan(list, cfg)
+  local T, now = FX._planTick, FX.now()
+  local keys, order, rootOf = {}, {}, {}
+  for _, it in ipairs(list or {}) do
+    it.plan = nil
+    if it.has_user_stories and not it.remote and it.key then
+      local root = FX.planRootOf(it)
+      if root then
+        if not keys[root] then keys[root] = {}; order[#order + 1] = root end
+        keys[root][#keys[root] + 1] = it.key
+        rootOf[it.key] = root
+      end
+    end
+  end
+  T.keys = keys
+  local moved = (FX._wlCache ~= T.src)
+  T.src = FX._wlCache
+  local days = core.config(cfg, "plan.stalledDays", core.PLAN_STALLED_DAYS)
+  local badge = {}
+  for _, root in ipairs(order) do
+    if moved then FX.planMarkStale(root) end
+    local m = T.mt[root]
+    if not m or now - m.at >= FX.PLAN_MTIME_EVERY then
+      local sig = tostring(hs.fs.attributes(root .. core.PLAN_STORIES_REL, "modification") or "") .. "|"
+               .. tostring(hs.fs.attributes(root .. core.PLAN_FLOWS_REL, "modification") or "")
+      if m and m.sig ~= sig then FX.planMarkStale(root) end
+      T.mt[root] = { at = now, sig = sig }
+    end
+    local e = FX._plan[root]
+    if e == nil or (e.stale and not e.running and now - (tonumber(e.at) or 0) >= FX.PLAN_MIN_GAP) then
+      FX.planRefresh(root, function(data) FX.planPush(root, data) end)
+      e = FX._plan[root]
+    end
+    if e and e.data and not e.failed then badge[root] = core.planBadge(e.data, now, days) end
+  end
+  for _, it in ipairs(list or {}) do
+    local root = it.key and rootOf[it.key] or nil
+    if root then it.plan = badge[root] end
+  end
+  -- a project with no session left: its answer and mtimes go (a run in flight settles into nothing)
+  for root, e in pairs(FX._plan) do if not keys[root] and not e.running then FX._plan[root] = nil end end
+  for root in pairs(T.mt) do if not keys[root] then T.mt[root] = nil end end
+end
+
 function FX.refreshSchedLocks(list, force)
   local st, cfg = FX._schedLock, loadConfig()
   if core.config(cfg, "schedLock.enabled", true) == false then
@@ -14260,6 +14321,9 @@ local HTML = [[
     border-radius:8px; border:1px solid var(--warn); color:var(--warn); cursor:help;
     white-space:nowrap; vertical-align:middle; }
   /* 2026-10-03: the repo's main went red on its scheduled check -- a heads-up, the failing lines in its tooltip */
+  /* 2026-12-05: the project's plan -- verified/total stories; quiet, like the coach's quiet chip */
+  .plan-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px; border-radius:8px;
+    border:1px solid var(--border); color:var(--text-2); cursor:help; white-space:nowrap; vertical-align:middle; }
   .mainred-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px;
     border-radius:8px; border:1px solid var(--warn); color:var(--warn); cursor:help;
     white-space:nowrap; vertical-align:middle; }
@@ -22304,6 +22368,7 @@ local HTML = [[
       b += coachBadge(it);     // 2026-09-29: the coach's CLAUDE.md suggestions for this repo
       b += schedLockBadge(it); // 2026-09-29: a dead, committed or foreign scheduled-tasks lock
       b += mainRedBadge(it);   // 2026-10-03: the repo's scheduled main-green check found main red
+      b += planBadge(it);      // 2026-12-05: the project's plan -- verified/total stories, and what has drifted
       b += rcOffBadge(it);     // 2026-10-22: the session is out of Remote Control
       return b ? '<span class="badges">'+b+'</span>' : "";
     }
@@ -22381,6 +22446,13 @@ local HTML = [[
     // 2026-10-03: main is red (mining round 2 unit E1b) -- the repo's scheduled main-green check last ran
     // red (it.mainRed, FX.stepMainGreen / core.mainRedView); its next green run clears it. The tooltip
     // carries the failing lines, the runner's own output, so label and tooltip both go through esc().
+    // 2026-12-05: the project's plan (it.plan, FX.stepPlan / core.planBadge): how many of its stories
+    // are verified and what has drifted. A quiet chip -- never red, never a reason a card ranks.
+    function planBadge(it){
+      var p = it && it.plan;
+      if(!p || typeof p !== "object" || !p.label) return "";
+      return '<span class="plan-b" title="'+esc(p.tip || "")+'">'+esc(p.label)+'</span>';
+    }
     function mainRedBadge(it){
       var mr = it && it.mainRed;
       if(!mr || typeof mr !== "object" || !mr.label) return "";
@@ -24045,6 +24117,12 @@ function FX._refreshBody()
   do
     local okw, errw = pcall(FX.stepWorklistReview, list, cfg)
     if not okw then print("[cc-dashboard] ❌ My List review step failed: " .. tostring(errw)) end
+  end
+  -- 2026-12-05: the plan chip (FX.stepPlan). Display only: it is stamped here, beside the review
+  -- step it reads My List's cache with, and core.needsYouKind never reads it.
+  do
+    local okp, errp = pcall(FX.stepPlan, list, cfg)
+    if not okp then print("[cc-dashboard] ❌ plan step failed: " .. tostring(errp)) end
   end
   -- 2026-09-17: LAST of the annotations -- it needs every source at once. One predicate decides
   -- whether each card really needs Adam (a live counterpart AND an affordance that changes

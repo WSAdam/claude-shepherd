@@ -15982,5 +15982,46 @@ do
   eq("a failed run is not retried before the ttl", core.planFetchStep({ at = 95, failed = true }, 100, 15, 60), "fresh")
 end
 
+-- ---- The plan chip on a project card (2026-12-05) ----
+-- Adam asked for the panel to show progress and flag drift without him running anything. The
+-- chip is verified/total and what has drifted -- never a "needs you": the review heads-up already
+-- says how many checks wait on his click, and a chip that is always lit teaches him to ignore it.
+do
+  local DAY = 86400
+  local NOW = 1790000000 + 30 * DAY
+  local function story(id, stage, last) return { id = id, stage = stage, last = last, stalled = false, rows = {} } end
+  local plan = { plan = "ok", mylist = "ok",
+    stories = { story("US-001", "verified", NOW - 40 * DAY), story("US-002", "toverify", NOW - 20 * DAY),
+                story("US-003", "progress", NOW - 8 * DAY), story("US-004", "progress", NOW - 2 * DAY),
+                story("US-005", "planned"), story("US-006", "scoped"), story("US-007", "baseline"), story("US-008", "baseline") },
+    counts = { stories = 8, baseline = 2, scoped = 1, planned = 1, progress = 2, toverify = 1, verified = 1, toClick = 3, checks = 9 },
+    orphans = { { id = "US-099", text = "a" }, { id = "US-099", text = "b" }, { id = "US-098", text = "c" } }, noId = {}, flows = {} }
+  local b = core.planBadge(plan, NOW, 7)
+  check("a project with a plan gets a chip", type(b) == "table")
+  b = b or {}
+  eq("the chip counts verified stories out of the tracked ones (the baseline isn't work)", b.label, "📐 1/6 ✔ · 1 stalled · 2 unknown ids")
+  check("its tooltip spells the stages out", type(b.tip) == "string" and b.tip:find("1 of 6 stories verified", 1, true) ~= nil
+    and b.tip:find("1 to verify", 1, true) ~= nil and b.tip:find("2 in progress", 1, true) ~= nil)
+  check("...names the stalled story", b.tip and b.tip:find("US-003", 1, true) ~= nil and b.tip:find("US-004", 1, true) == nil)
+  check("...and the ids no story declares, once each", b.tip and b.tip:find("US-098, US-099", 1, true) ~= nil)
+  eq("stalled is judged against NOW, not against when the answer was computed (a story stalls by waiting)",
+     core.planBadge(plan, NOW + 6 * DAY, 7).label, "📐 1/6 ✔ · 2 stalled · 2 unknown ids")
+  eq("...on the configured number of days", core.planBadge(plan, NOW, 30).label, "📐 1/6 ✔ · 2 unknown ids")
+  eq("a bad day count falls back to 7", core.planBadge(plan, NOW, "soon").label, "📐 1/6 ✔ · 1 stalled · 2 unknown ids")
+  local clean = { plan = "ok", stories = { story("US-001", "verified"), story("US-002", "verified") },
+                  counts = { stories = 2, verified = 2 }, orphans = {} }
+  eq("nothing drifted: just the progress", core.planBadge(clean, NOW, 7).label, "📐 2/2 ✔")
+  eq("a project whose every story shipped before the plan has no tracked work: no chip",
+     core.planBadge({ plan = "ok", stories = { story("US-001", "baseline") }, counts = { stories = 1, baseline = 1 } }, NOW, 7), nil)
+  eq("stories with no ids are no plan: no chip", core.planBadge({ plan = "no-ids", stories = {}, counts = {} }, NOW, 7), nil)
+  eq("no stories file: no chip", core.planBadge({ plan = "none", stories = {}, counts = {} }, NOW, 7), nil)
+  eq("no answer (the script couldn't run): no chip, never an empty one", core.planBadge(nil, NOW, 7), nil)
+  -- the chip is a heads-up at most: it must never rank a card
+  local src = io.open(ROOT .. "cc-core.lua", "r"); local text = src:read("*a"); src:close()
+  local needs = text:match("function M%.needsYouKind%(it, now%).-\nend\n") or ""
+  check("core.needsYouKind was read", #needs > 500)
+  check("the plan never makes a card need Adam", needs:find("plan", 1, true) == nil)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

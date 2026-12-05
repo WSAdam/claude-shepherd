@@ -85,12 +85,15 @@ local GIT = {
 }
 -- every command the dashboard runs SYNCHRONOUSLY (hs.execute blocks the whole panel)
 local SYNC = {}
+-- a plan file's mtime when the test moves it, and how often the dashboard stats a plan file
+MTIME, STATS = {}, 0
 -- every hs.task it builds; :start() only queues it. finish(task) runs the task's real command
 -- with this fixture's HOME and stores, then calls the task's callback -- the test decides when.
 local TASKS = {}
 local function shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function newTask(bin, cb, args)
-  local t = { bin = bin, cb = cb, args = args or {}, started = false, terminated = false }
+  -- (done is set here: the catch-all __index below would answer a missing field with a function)
+  local t = { bin = bin, cb = cb, args = args or {}, started = false, terminated = false, done = false }
   t.cmd = tostring(bin) .. " " .. table.concat(t.args, " ")
   return setmetatable(t, { __index = function(_, k)
     if k == "start" then return function(self) self.started = true; TASKS[#TASKS + 1] = self; return self end end
@@ -117,9 +120,16 @@ local hs = {
       local i = 0; return function() i = i + 1; return files[i] end
     end,
     attributes = function(path, attr)
+      if type(path) == "string" and (path:find("user-stories.md", 1, true) or path:find("flows.md", 1, true)) then
+        STATS = STATS + 1
+      end
       if type(path) == "string" and exists(path) then
-        if attr == "modification" then return now - 10 end
-        if attr == nil then return { mode = "file", modification = now - 10 } end
+        local m = MTIME[path] or (now - 10)
+        if attr == "modification" then return m end
+        -- size too: the real hs.fs.attributes has it, and My List's cache (FX._wlCache) needs both
+        local f = io.open(path, "r"); local size = f and f:seek("end") or 0; if f then f:close() end
+        if attr == "size" then return size end
+        if attr == nil then return { mode = "file", modification = m, size = size } end
         return nil
       end
       return nil, "cannot obtain information from file '" .. tostring(path) .. "': No such file or directory"
@@ -201,62 +211,143 @@ local function pmTasks()
   for _, t in ipairs(TASKS) do if t.cmd:find("cc-pm.sh", 1, true) then out[#out + 1] = t end end
   return out
 end
+local function pending()
+  local out = {}
+  for _, t in ipairs(pmTasks()) do if not t.done then out[#out + 1] = t end end
+  return out
+end
+local function rootsOf(tasks)
+  local r = {}
+  for _, t in ipairs(tasks) do
+    if t.cmd:find(OTHER, 1, true) then r[#r + 1] = "other" elseif t.cmd:find(SHOP, 1, true) then r[#r + 1] = "shop" else r[#r + 1] = "?" end
+  end
+  table.sort(r)
+  return table.concat(r, ",")
+end
 local function stageOf(plan, id)
   for _, s in ipairs((plan and plan.stories) or {}) do if s.id == id then return tostring(s.stage) .. "/" .. tostring(s.sub or "-") end end
   return "missing"
 end
 
--- ---- asking: one background run, never a synchronous one ----
-post({ a = "detail-plan", v = "main" })
-eq("opening the Plan tab starts one cc-pm.sh run", #pmTasks(), 1)
+local dash = rawget(_G, "__ccDashboard")
+local fx = dash and dash.fx
+check("the dashboard exposes its effects", type(fx) == "table" and type(fx.stepPlan) == "function")
+if type(fx) ~= "table" or type(fx.stepPlan) ~= "function" then finish() end
+local CLOCK = os.time()
+fx.now = function() return CLOCK end
+local function tiles() return fx._shownItems or {} end
+local function tile(key) for _, it in ipairs(tiles()) do if it.key == key then return it end end end
+local function chip(key) local it = tile(key); return it and it.plan and it.plan.label or nil end
+local function tick() return quiet(function() fx.stepPlan(tiles(), {}) end) end
+
+-- ==== the tick: a chip on the card, and nothing on a quiet tick ====
+eq("the first refresh asks cc-pm.sh once per project that has stories (shop's two sessions share one run)",
+   rootsOf(pmTasks()), "other,shop")
 local t1 = pmTasks()[1]
-check("...as a background task for the project's main checkout",
-  t1 and t1.cmd:find("status", 1, true) ~= nil and t1.cmd:find("--json", 1, true) ~= nil
-  and t1.cmd:find("--root", 1, true) ~= nil and t1.cmd:find(SHOP, 1, true) ~= nil)
+check("...as a background task: status --json --root <the main checkout>",
+  t1 and t1.cmd:find("status", 1, true) ~= nil and t1.cmd:find("--json", 1, true) ~= nil and t1.cmd:find("--root", 1, true) ~= nil)
 check("...with no session id handed down (the script lets a session read only its own project)",
   t1 and t1.cmd:find("/usr/bin/env", 1, true) ~= nil and t1.cmd:find("CLAUDE_CODE_SESSION_ID", 1, true) ~= nil
   and t1.cmd:find("-u", 1, true) ~= nil)
 local sync = 0
 for _, c in ipairs(SYNC) do if c:find("cc-pm", 1, true) then sync = sync + 1 end end
 eq("...and never through hs.execute, which would freeze the panel", sync, 0)
-eq("nothing is painted before the answer is in", #planCalls(), 0)
-post({ a = "detail-plan", v = "fix" })
-eq("asking again for the same project (from its worktree's instance) starts no second run", #pmTasks(), 1)
+eq("no chip before the answer is in", tostring(chip("main")) .. "/" .. tostring(chip("other")), "nil/nil")
+for _, t in ipairs(pending()) do finish_task(t) end
+check("the next tick runs clean", (tick()))
+-- (shop's checked-off item is old, so the panel's own daily sweep has archived it by now: the
+-- script finds the mark in the archive, under the same HOME)
+eq("the card of a project with a plan shows verified/total", chip("main"), "📐 1/2 ✔")
+eq("...on every instance of that project", chip("fix"), "📐 1/2 ✔")
+eq("...and another project its own", chip("other"), "📐 0/1 ✔")
+check("the chip's tooltip spells it out", (tile("main").plan.tip or ""):find("1 of 2 stories verified", 1, true) ~= nil)
+local pushed = {}
+for _, c in ipairs(planCalls()) do pushed[c.key] = c.plan end
+eq("an answer is pushed to the webview for each session of that project, so an open Plan tab updates by itself",
+   stageOf(pushed.main, "US-001") .. " " .. stageOf(pushed.fix, "US-002") .. " " .. stageOf(pushed.other, "US-001"),
+   "verified/- toverify/- scoped/-")
+eq("...with My List read for this project", pushed.main and pushed.main.mylist, "ok")
 
--- ---- the answer ----
-finish_task(t1)
-local calls = planCalls()
-eq("the answer reaches both callers", #calls, 2)
-local plan = calls[1] and calls[1].plan or nil
-eq("...as the plan cc-pm.sh computed", plan and plan.plan, "ok")
-eq("...with My List read for this project", plan and plan.mylist, "ok")
--- (that item was checked off long ago, so the panel's own daily sweep has moved it into the
--- archive by now: the script finds the mark there, under the same HOME)
-eq("a story whose only check Adam checked off reads Verified", stageOf(plan, "US-001"), "verified/-")
-eq("a story whose check a session ticked reads To verify", stageOf(plan, "US-002"), "toverify/-")
-eq("the worktree's instance got the same plan", stageOf(calls[2] and calls[2].plan, "US-001"), "verified/-")
-eq("...addressed to its own key", calls[2] and calls[2].key, "fix")
+-- My List's store was rewritten while that first run was in flight (the load imported shop's
+-- TODO.md), so its answer may predate the import: it is asked for once more, then left alone
+CLOCK = CLOCK + 6; tick()
+eq("a My List change that landed during a run is caught up with by one more", rootsOf(pending()), "other,shop")
+for _, t in ipairs(pending()) do finish_task(t) end
+tick()
+eq("...which leaves the chip as it was", chip("main"), "📐 1/2 ✔")
 
--- ---- kept for a few seconds ----
+-- 2026-12-05: Hammerspoon is single-threaded and the tick is 1 Hz. A plan step that ran, or even
+-- stat'd, on every tick would be paid by every card, every second.
+local n0, s0, c0 = #pmTasks(), STATS, #planCalls()
+for i = 1, 8 do CLOCK = CLOCK + 1; tick() end
+eq("eight quiet ticks start no run", #pmTasks() - n0, 0)
+eq("...stat no plan file", STATS - s0, 0)
+eq("...and push nothing", #planCalls() - c0, 0)
+eq("...while the chip stays", chip("main"), "📐 1/2 ✔")
+CLOCK = CLOCK + 8; tick()
+check("past 15 seconds the plan files' mtimes are looked at", STATS - s0 > 0)
+eq("...and, unchanged, start no run", #pmTasks() - n0, 0)
+
+-- a plan file changed
+MTIME[SHOP .. REL] = now + 100
+CLOCK = CLOCK + 16; tick()
+eq("a stories file whose mtime moved refreshes that project alone", rootsOf(pending()), "shop")
+tick(); tick()
+eq("...one run at a time, however many ticks pass meanwhile", #pending(), 1)
+for _, t in ipairs(pending()) do finish_task(t) end
+tick()
+
+-- My List changed (a click, or a TODO.md import): the store is one file for every project
+n0 = #pmTasks()
+fx.writeWorklist(fx.readWorklist())
+tick()
+eq("a My List change refreshes a project at once -- but not the one that just ran (a session's TODO.md edits come in bursts)",
+   rootsOf(pending()), "other")
+CLOCK = CLOCK + 6; tick()
+eq("...which follows a few seconds later: every project with a plan is refreshed", rootsOf(pending()), "other,shop")
+for _, t in ipairs(pending()) do finish_task(t) end
+tick()
+eq("the chip is unchanged by an answer that says the same", chip("main"), "📐 1/2 ✔")
+
+-- ==== the Plan tab asking ====
+c0, n0 = #planCalls(), #pmTasks()
 post({ a = "detail-plan", v = "main" })
-eq("asking again right away starts no run", #pmTasks(), 1)
-eq("...and is answered at once, from the answer just given", #planCalls(), 3)
+eq("opening the tab right after an answer starts no run", #pmTasks() - n0, 0)
+eq("...and is answered at once", #planCalls() - c0, 1)
+CLOCK = CLOCK + 16
+post({ a = "detail-plan", v = "main" })
+eq("opening it once the answer has aged asks again", rootsOf(pending()), "shop")
+c0 = #planCalls()
+post({ a = "detail-plan", v = "fix" })
+eq("...and a second ask for the same project (from its worktree's instance) starts no second run", #pending(), 1)
+eq("...nothing is painted before the answer is in", #planCalls() - c0, 0)
+for _, t in ipairs(pending()) do finish_task(t) end
+local calls = planCalls()
+local got = {}
+for i = c0 + 1, #calls do got[#got + 1] = calls[i].key end
+table.sort(got)
+check("the answer reaches both callers", table.concat(got, ","):find("fix", 1, true) ~= nil and table.concat(got, ","):find("main", 1, true) ~= nil)
+n0 = #pmTasks()
 post({ a = "detail-plan", v = "main", text = "changed" })
-eq("after a stories save the cached answer is not trusted: a new run", #pmTasks(), 2)
-finish_task(pmTasks()[2])
-eq("...whose answer is painted", #planCalls(), 4)
+eq("after a stories save the cached answer is not trusted: a new run", #pmTasks() - n0, 1)
+for _, t in ipairs(pending()) do finish_task(t) end
 
--- ---- a run that fails leaves no status ----
+-- ==== a run that fails leaves no status ====
 os.remove(T .. "/.claude/cc-pm.sh")
-post({ a = "detail-plan", v = "other" })
-eq("another project gets its own run", #pmTasks(), 3)
-finish_task(pmTasks()[3])
+MTIME[OTHER .. REL] = now + 200
+CLOCK = CLOCK + 16; tick()
+eq("(a changed file starts the run that will fail)", rootsOf(pending()), "other")
+for _, t in ipairs(pending()) do finish_task(t) end
+tick()
+eq("a project whose run failed shows no chip (never an empty plan that reads as nothing drifted)", chip("other"), nil)
+eq("...while the other project keeps its own", chip("main"), "📐 1/2 ✔")
 calls = planCalls()
-eq("a run that fails answers with no plan (never an empty one)", calls[#calls] and calls[#calls].plan, false)
-post({ a = "detail-plan", v = "other" })
-eq("...and is not retried on the next ask", #pmTasks(), 3)
+eq("...and its open tab is told there is no status", calls[#calls] and (calls[#calls].key .. "/" .. tostring(calls[#calls].plan)), "other/false")
+n0 = #pmTasks()
+for i = 1, 5 do CLOCK = CLOCK + 1; tick() end
+eq("a failed run is not retried tick after tick", #pmTasks() - n0, 0)
 post({ a = "detail-plan", v = "nobody" })
 calls = planCalls()
-eq("a session that is gone gets no plan and no run", tostring(calls[#calls] and calls[#calls].plan) .. "/" .. #pmTasks(), "false/3")
+eq("a session that is gone gets no plan and no run", tostring(calls[#calls] and calls[#calls].plan) .. "/" .. (#pmTasks() - n0), "false/0")
 
 finish()
