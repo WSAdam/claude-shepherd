@@ -9,7 +9,11 @@ This is the manual companion to the **`rune:scope`** skill. `rune:scope` drives 
 *interactively* for a new idea; this doc is the recipe for the *retrofit* case — an app that
 exists and needs its intent layer recovered, faithfully, after the fact.
 
-> Lives in the Claude Shepherd repo because Shepherd's **User Stories tab** views/edits these
+> **2026-12-05:** `/pm init` now does this for you (it reverse-engineers a draft from the code,
+> asks only what the code can't say, and gives every story an id): see
+> [The project plan](project-plan.md). This playbook is the manual route and the parser's rules.
+>
+> Lives in the Claude Shepherd repo because Shepherd's **Plan tab** views/edits these
 > files, but the playbook is **project-portable** — drop the output into any repo.
 
 ---
@@ -63,7 +67,7 @@ Rules:
 - **Group reference data (DTOs/validation/infra) into the story it serves** — those aren't
   their own user stories.
 
-## 4. Shepherd User Stories tab — parser facts & gotchas
+## 4. Shepherd Plan tab — parser facts & gotchas
 
 These are exact behaviors of the parser the tab uses (`cc-core.lua`
 `parseUserStories`/`serializeUserStories`). Author to them and the file round-trips cleanly.
@@ -164,7 +168,7 @@ doesn't, building those expectations is step zero of any round-trip.)
 
 ## 8. Verification (mechanical, not by eye)
 
-**Route A — the Shepherd tab (visual).** Open the project's tile → **User Stories** tab. Every
+**Route A — the Shepherd tab (visual).** Open the project's tile → **Plan** tab. Every
 story should sit under the right `##` area, and **no story should show a ⚠** (each has its "so
 that"). No stray "stories" before the first heading = your intro is clean prose.
 

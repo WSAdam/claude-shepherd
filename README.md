@@ -49,7 +49,7 @@ Every feature below has a reference page one click away. The panel lists the sam
   project's `TODO.md`, so you can verify what an automation says it finished: **To do · To verify · All** lanes, and a heads-up on a project's card (and a 📋 count) once 30 items wait for your check or one has waited a day.
 - [**Needs a live run**](docs/fleet.md#my-list): `- [~]` and `(needs live run)` lines get a ▶ chip; `[~]` lines wait in To verify.
 - [**Run selected**](docs/fleet.md#my-list): works through picked My List items one fresh session at a time and checks off what got done.
-- [**User stories**](docs/fleet.md#plan-tab): view and edit a project's `spec/product/user-stories.md` in a detail-panel tab.
+- [**Project plan**](docs/project-plan.md): `/pm` scopes a project into a spec, user stories with ids and journeys; each story's stage shows on the Plan tab and the project's card, and is Verified only by your own My List click.
 - [**On purpose**](docs/fleet.md#on-purpose): a repo's `DECISIONS.md` says what it does on
   purpose; sessions and the merge checker read it, and the coach can propose entries.
 - [**Audit ledger & insights**](docs/usage-and-cost.md#the-audit-ledger): an optional local log of
@@ -281,6 +281,7 @@ Full detail: [docs/approvals-and-policies.md](docs/approvals-and-policies.md#the
 | [Configuration](docs/configuration.md) | Settings tabs, `cc-config.json` block by block, what's on by default, the files Shepherd keeps, environment variables |
 | [Troubleshooting](docs/troubleshooting.md) | Diagnostics, Claude Code compatibility, "is it running?", the scheduled-tasks lock, logs, known limits |
 | [Development](docs/development.md) | Architecture, tests, deploying, screenshots |
+| [The project plan](docs/project-plan.md) | `/pm`, stories with ids, acceptance checks in `TODO.md`, stages, the Plan tab, `cc-pm.sh` |
 | [Reverse-engineering user stories](docs/reverse-engineering-user-stories.md) | Writing `spec/product/` for an existing project |
 
 Also: [methodology/CLAUDE.md](methodology/CLAUDE.md) (the working rules sessions follow),

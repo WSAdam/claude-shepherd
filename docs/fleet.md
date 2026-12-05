@@ -323,7 +323,9 @@ It lists the stories grouped by capability area
 headings, prose, fenced code) is kept **verbatim**: an unedited file round-trips byte for byte.
 Saves are guarded against an external edit and written atomically.
 
-To **generate** these files for a project that doesn't have them yet, see
+The whole of it — the files, `/pm`, the stages and `cc-pm.sh` — is in
+[The project plan](project-plan.md). To **generate** these files for a project that doesn't have
+them yet, run `/pm init` in a session there; the manual playbook is
 [Reverse-engineering user stories](reverse-engineering-user-stories.md). Shepherd's own
 [spec/product/spec.md](../spec/product/spec.md) and
 [spec/product/user-stories.md](../spec/product/user-stories.md) are a worked example.

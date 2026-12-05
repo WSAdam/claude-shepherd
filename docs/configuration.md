@@ -96,7 +96,7 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `autoContinue.backoff.startSeconds` / `maxSeconds` | `120` / `1800` (`startSeconds: 0` turns it off) | | [Auto-continue](automation.md#auto-respawn-and-auto-continue) |
 | `compact.enabled` | `false` | `true` | [Auto-compact with notes](automation.md#auto-compact-with-notes) |
 | `compact.atPct` / `notesLeadPct` | `85` / `5` | | [Auto-compact with notes](automation.md#auto-compact-with-notes) |
-| `plan.stalledDays` | `7`: a story in progress whose checks haven't moved in this many days reads as stalled | | `cc-pm.sh status` ([Development](development.md)) |
+| `plan.stalledDays` | `7`: a story in progress whose checks haven't moved in this many days reads as stalled | | [The project plan](project-plan.md#cc-pmsh) |
 | `coach.enabled` | `false` (the 🧭 Coach button works either way) | | [The coach](automation.md#the-coach) |
 | `coach.day` / `maxBudgetUsd` / `timeoutSeconds` | `"mon"` / `1` / `600` | | [The coach](automation.md#the-coach) |
 | `coach.evidence.minItems` / `cooldownHours` / `dailyUsd` | unset: no evidence runs / `24` / `3` (evidence runs also need `coach.enabled`) | `10` | [Evidence runs](automation.md#the-coach) |

@@ -264,6 +264,22 @@ delegation, idle/auto-spawn routing targets) are intentionally omitted until the
 - As a **fleet operator**, I want a heads-up on a project's card and a count on 📋 My List once 30 items wait for my check or one has waited a day, with one banner per crossing, so that I look before the pile grows to hundreds.
 - As a **fleet operator**, I want double-clicking a card that shows that heads-up to open My List on that project's To verify lane, so that the alert takes me straight to what to review.
 
+## Project plan
+
+- As a **developer**, I want a `/pm init` interview that scopes a project into a spec, user stories with stable ids and journeys — adopting a spec that already exists, or reverse-engineering one from the code — so that every project starts from an agreed plan instead of a chat I have to remember.
+- As a **developer**, I want a story's acceptance checks to be the TODO.md lines that lead with its id, so that the work list I already verify is also the evidence a story is done.
+- As a **fleet operator**, I want each story's stage derived from its checks and from my own My List checkmarks, never typed, so that Verified means I looked and not that a session said so.
+- As a **fleet operator**, I want a check marked only by a Run selected run to leave its story at To verify, so that a session doing an item is never mistaken for me checking it.
+- As a **fleet operator**, I want a story I verified more than ten days ago to still read Verified after My List archives its items, so that the plan doesn't forget finished work.
+- As a **fleet operator**, I want stories that shipped before the plan was adopted named in one baseline comment, so that an adopted project's shipped work doesn't read as not started.
+- As a **fleet operator**, I want the Plan tab to show every story's id, stage and checks, a roll-up per area and the journeys, from the project's main checkout whichever instance I select, so that one card shows one plan.
+- As a **fleet operator**, I want a quiet chip on a project's card with verified/total stories and what has drifted, refreshed only when My List or a plan file changes, so that I see progress without it ever ranking a card or costing a tick.
+- As a **developer**, I want `/pm add` to place a new ask against the spec — already covered, a change, a new story, or against a non-goal — and to ask me before scope grows, so that scope creep is a decision and not an accident.
+- As a **developer**, I want `/pm next`, `/pm verify`, `/pm status` and `/pm report` to say what to build next, gather the evidence behind a story's checks, and write where things stand for me or a stakeholder, so that the project is managed even though nobody else manages it.
+- As a **developer**, I want a session in a project with a plan told at start that a TODO.md item serving a story leads with its id, so that sessions keep the plan linked without my reminding them.
+- As a **developer**, I want `cc-pm.sh status` to be the one place the stage rule lives, read-only and limited to a session's own project, so that the skill and the panel can never disagree and no project reads another's plan through it.
+- As a **fleet operator**, I want the installers to ship the `/pm` skill into ~/.claude/skills without ever touching a same-named skill that isn't Shepherd's, so that a coworker's install gets the project manager and keeps their own skills.
+
 ## Keeping the Mac & fleet running
 
 - As a **fleet operator**, I want a ☕ keep-awake toggle that prevents sleep even with the lid closed, so that long unattended agent runs aren't interrupted.

@@ -95,7 +95,7 @@ Single user, no server, no accounts. Records store env-var names, never secrets.
   `stop_hook_active`, in Shepherd's own internal runs, or when the panel heartbeat is stale. The
   guards are off in code and on in `defaults/`.
 - **Scripts sessions run themselves:** `cc-merge.sh` (ready to merge), `cc-fleet.sh` (batches),
-  `cc-lesson.sh`, `cc-run.sh`, `cc-ticket.sh`; plus
+  `cc-lesson.sh`, `cc-run.sh`, `cc-ticket.sh`, `cc-pm.sh` (where a project's plan stands); plus
   `cc-commits.sh` (commit stats) and `cc-scrub.js` (transcript scrubber). Shared bash helpers are
   in `cc-lib.sh`.
 - **[SHIPPED](SHIPPED)** is the one list of shipped files: `install.sh`, `uninstall.sh`, the
@@ -291,6 +291,31 @@ git history of `todos.md` and `docs/feature-mining/*`.
   aren't counted as "changed"; DR4 an LLM-as-judge "deep score" + a fleet-wide score trend; DR5 per-tile /
   per-project $ + budget-alert rules; DR6 an LLM classify pass + fleet-wide opt-in once trusted; DR7 worktree
   cleanup of an abandoned (never-kept) cohort (`git worktree prune`).
+
+## State (2026-12-05) — The project plan and `/pm`
+
+Adam has no project manager; Shepherd does that job now ([docs/project-plan.md](docs/project-plan.md)).
+
+- **The plan is the project's files**: `spec/product/spec.md`, `user-stories.md` (each story leads
+  with an id, `US-012`), `flows.md` (journeys, `F-01`), and each story's acceptance checks as the
+  `TODO.md` lines that lead with its id. No new store: My List already keeps Adam's own checkmark.
+- **A stage is derived, never typed**, by `cc-pm.sh status` — the ONE place the rule lives. The
+  `/pm` skill and the panel both read its JSON. Checks come from the main checkout's `TODO.md`,
+  marks from My List's live store and then its archive (a done item moves there after ten days; a
+  verified story must not fall back to scoped). Verified = every check carries Adam's OWN mark; a
+  Run selected mark leaves it at To verify (his call).
+- **The panel never computes a stage.** `FX.planRefresh` runs the script in an `hs.task` (the
+  archive is 1.4MB: never on the panel's thread), one run per plan root, answers kept 15s
+  (`core.planFetchStep`) and clamped (`core.parsePlanStatus`). `FX.stepPlan` refreshes only when
+  My List's cache identity or a plan file's mtime moves; a quiet tick is table lookups.
+- **The plan root** (`core.planRoot` / `FX.planRootOf`) is the repo's main checkout, never the
+  session's cwd: the stories tab (now labelled Plan, id still `stories`) read `<cwd>/spec/…` before.
+- **The repo ships a skill** for the first time: `SHIPPED`'s `skill` tag, `skills/pm/`, installed to
+  `~/.claude/skills/pm/` by `install.sh` (`make install` calls `install.sh --skills-only`). A
+  same-named skill without the `shepherd-skill` marker is never written into or removed.
+- The interview modes (`init`, `add`, `next`) run only in a session Adam drives; the SessionStart
+  `plan` part tells every session the id convention and never tells one to run `/pm`.
+- Not done: the merge receipt doesn't read story ids yet (it still scans the dormant `REQ-NNN`).
 
 ## State (2026-10-15) — Logged bugs fixed
 

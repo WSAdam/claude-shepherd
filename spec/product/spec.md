@@ -498,6 +498,28 @@ hold. (cc-send between projects got the same approval until cc-send was removed,
 batches from another repo's folder, cc-lesson and Claude Code's own SendMessage were left as they are.
 **[DECISION D-27]**
 
+**The project plan** (2026-12-05; Adam: "I do not have a project manager … help me build a skill
+that I can run on a project in Shepherd that does that instead"). A project's plan is its own files:
+`spec/product/spec.md`, `user-stories.md` whose stories each lead with a stable id (`US-012`),
+`flows.md` for journeys (`F-01`), and each story's acceptance checks as the `TODO.md` lines that
+lead with its id -- so My List, Adam's own checkmark and the live-run marker apply to them
+unchanged. Nothing is typed into the panel and there is no second store (the Requirements tab,
+whose ids lived only in Shepherd, was removed 2026-10-27). A story's stage is **derived, never
+typed**: scoped, planned, in progress, to verify, verified, by `cc-pm.sh status`, the one place the
+rule lives; the `/pm` skill and the panel both read its answer. **Verified means every check
+carries Adam's own My List mark** -- a session's `[x]` moves a story to To verify, and so does a
+Run selected mark (his call: "only my own click"), which is a session doing the item (D-5, D-24).
+Checks are read from the main checkout's `TODO.md` and marks from My List's store and then its
+archive, so a story verified more than ten days ago doesn't fall back to scoped. The plan belongs
+to the project's main checkout, never to a session's cwd (D-11). The panel never computes a stage:
+it runs the script in a background task, one run per project, refreshed only when My List or a
+plan file changes, and shows the result on the Plan tab and as a chip on the card -- display only,
+never a source for "needs you". The skill (`/pm init | plan | add | next | verify | status |
+report`) is the first Shepherd ships; its interview modes run only in a session Adam drives, and
+from inside a session `cc-pm.sh` reads only that session's own project (D-27). Limits: a project
+My List hasn't imported can't read Verified; a check's identity is its exact line text; "Mark all
+done" still verifies a lane wholesale. **[DECISION D-28]**
+
 **Audit:** an append-only JSONL **ledger** (`~/.claude/cc-ledger/`; off in code, on in a fresh
 install's defaults) is the data source for **Fleet insights**, **notification history**, the
 **shift report**, the **session-history browser**, **lineage**, and **gate-decision provenance**.
@@ -616,6 +638,8 @@ Shepherd grew in levels; these are the milestones as built, not a forward plan.
 | **L7** | **Scheduled routines** — cron/one-shot spawn or fleet digest. |
 | **L8** | **Merge flow & the build program** (2026-09) — ready to merge, the tab bridge, batch driving on one approval, the test gate and merge checker, the session mailbox, tickets, restart in place, the worktree fence and leases. |
 | **L9** | **Mining round 2** (2026-10) — Stop guards, grant grading, gate blame, main-green and main moved, hands-off hold, queue hold, the coach's ledger/evidence/memory/across-repos runs, Seance, kept transcripts and past sessions, playbooks and Run selected, grey cards, the fleet idle alert. |
+
+| **L10** | **The project plan** (2026-12) — the `/pm` skill, stories with ids, acceptance checks as id-led `TODO.md` lines, derived stages (`cc-pm.sh`), the Plan tab and the card chip. |
 
 The in-panel agent, bundle and template editors and the ⏰ Routines board shipped, and were removed
 2026-11-19. Deferred

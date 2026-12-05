@@ -4,6 +4,42 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-05 — The project plan and `/pm`
+
+- New (Adam: "I do not have a project manager"): the **`/pm` skill** does that job on the repo a
+  session is in. `/pm init` interviews, or adopts a spec that is already there, or reverse-engineers
+  one from existing code, and writes `spec/product/spec.md`, user stories that lead with stable ids
+  (`US-012`) and journeys in `flows.md` (`F-01`). `plan` writes a story's acceptance checks, `add`
+  places a new ask against scope and asks before scope grows, `next` recommends the next units,
+  `verify` gathers the evidence behind a story's checks, `status` and `report` say where things
+  stand. It starts from `/pm` or from plain words.
+- A story's **acceptance checks are the `TODO.md` lines that lead with its id**, so My List, your
+  own checkmark and `(needs live run)` apply to them unchanged. Its **stage is derived, never typed**:
+  Scoped, Planned, In progress, To verify, Verified. Verified means you checked off every check
+  yourself; a session's `[x]`, or a Run selected mark, leaves it at To verify.
+- The stories tab is now the **Plan** tab: each story's id, stage and checks, a roll-up per area,
+  the journeys, and what waits on your click. It reads the project's **main checkout**, whichever
+  instance you select (it used to read the session's cwd, so a worktree or a subfolder showed
+  another copy or no tab).
+- A project with a plan carries a quiet chip on its card, **📐 9/24 ✔**, plus anything that has
+  drifted. It never makes a card need you, and a quiet tick costs nothing: it refreshes only when
+  My List or a plan file changes.
+- `cc-pm.sh status` is the one place the stage rule lives; the skill and the panel both read it.
+  Read-only, and from inside a session it reads only that session's own project.
+- Sessions in a project whose stories carry ids are told the convention at start.
+- The installers can ship a Claude Code skill (`SHIPPED`'s `skill` tag) and never touch a
+  same-named skill that isn't Shepherd's. See [The project plan](docs/project-plan.md).
+
+## 2026-11-30 — Whose side an error is on; copying text out of the panel
+
+- An error card now leads with whose side failed instead of `[runtime error]`: **📡 Your network**
+  (DNS, no route), **💤 Mac slept mid-reply**, **🔑 Claude login expired**, or **☁️ Claude's side**
+  (a 5xx or overloaded). The detail pane adds what to do about it. An error that could be either
+  side (`ECONNRESET`, "the response stopped arriving") keeps the old wording.
+- Text in the detail pane can be selected, and **⌘C** copies it (the panel never receives the
+  normal Copy command, so it goes the way ⌘V already does). Buttons, tabs and cards stay
+  unselectable.
+
 ## 2026-11-19 — Claude Code's own prompts and plans, answered on the card (off by default)
 
 - New (Adam's call, built switched off): with **Answer Claude Code's own prompts in Shepherd** on

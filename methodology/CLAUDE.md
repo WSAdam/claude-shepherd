@@ -228,3 +228,22 @@ inspecting the work. Follow this contract in every project:
   worktree's TODO.md into the project's one tab — a line in several copies imports once,
   a branch-only line shows its branch until it reaches main — and a removed worktree's
   items stay there to be verified.
+
+## Project plan (user stories, checks, `/pm`)
+
+A project can carry a plan Shepherd tracks: `spec/product/spec.md` (how it works),
+`spec/product/user-stories.md` (stories, each leading with a stable id: `- US-012: As a …`),
+`spec/product/flows.md` (journeys, `## F-01 …`), and each story's acceptance checks as the
+`TODO.md` lines that lead with its id. The `/pm` skill writes and maintains them (`/pm init` to
+establish a plan; `plan`, `add`, `next`, `verify`, `status`, `report` after that).
+
+- **A check is a `TODO.md` line that leads with its story's id**: `- [ ] US-012: A declined card
+  keeps the form filled (checkout)`. Same contract as every other item: one physical line,
+  append-only, only the checkbox token changes. A bug or a chore carries no id.
+- **A stage is derived, never written.** `~/.claude/cc-pm.sh status` says where every story
+  stands; never record a stage in a file, and never call a story verified. Only my own click in
+  My List makes it Verified: ticking a box moves it to To verify.
+- **Write the checks before the code** (`/pm plan US-012`): each check names a behaviour its test
+  will carry, so the plan and the test-first rule are one step.
+- **An ask no story covers is a scope question, not a task.** Name it; in a session I'm driving,
+  `/pm add` places it. Never widen a story's meaning silently, and never renumber or reuse an id.
