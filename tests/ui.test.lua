@@ -3751,7 +3751,7 @@ do
   -- 2026-10-03: the list gained "finish" (A2's compaction part) after the lease
   -- 2026-10-14: ...and "crossings" (Shepherd's notes on held crossings) after the tickets
   check("tickets: SessionStart has a tickets part",
-        ls:find('CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose handoff mailbox"', 1, true) ~= nil)   -- 2026-11-19: decisions part gone with the Inbox
+        ls:find('CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose plan handoff mailbox"', 1, true) ~= nil)   -- 2026-11-19: decisions part gone with the Inbox
 end
 
 -- ---- Crossings are stepped every tick, and only Adam's click publishes (2026-10-14) ----
@@ -4338,7 +4338,7 @@ do
   check("no inbox: the hooks keep no cc-decide folder",
         not lib:find("CC_DECIDE_DIR", 1, true) and not lib:find("cc_decide_", 1, true) and not lib:find("_cc_ctx_decisions", 1, true))
   check("no inbox: a session's start hands over no decisions part",
-        lib:find('CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose handoff mailbox"', 1, true) ~= nil)   -- 2026-11-19: CC_HOLD_MAIL_PARTS went with the hold
+        lib:find('CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose plan handoff mailbox"', 1, true) ~= nil)   -- 2026-11-19: CC_HOLD_MAIL_PARTS went with the hold
   check("no inbox: the methodology no longer sends sessions to cc-decide.sh", not slurp("methodology/CLAUDE.md"):find("cc-decide", 1, true))
   -- what stays
   check("kept: the session mailbox", src:find("function FX.mailboxSend(", 1, true) ~= nil and lib:find('CC_INBOX_DIR="${CC_INBOX_DIR:-${HOME}/.claude/cc-inbox}"', 1, true) ~= nil)
@@ -4825,7 +4825,7 @@ do
         okCore and core2.mailboxRoute({ key = "k", status = "idle" }, 1) == "type"
         and core2.mailboxRoute({ key = "k", status = "working" }, 1) == "turn-end")
   check("kept: a session's start still hands over its mail and ticket news",
-        lib:find('CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose handoff mailbox"', 1, true) ~= nil)
+        lib:find('CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose plan handoff mailbox"', 1, true) ~= nil)
   check("kept: Stop still hands over the mail, asks for notes and runs the guards",
         st:find('if [ -d "$CC_INBOX_DIR/$KEY" ]', 1, true) ~= nil and st:find('if [ -f "$CC_NOTES_DIR/$KEY.due-at" ]', 1, true) ~= nil
         and st:find('if [ -z "${STOP_MAIL:-}" ] && [ -z "${CC_SHEPHERD_INTERNAL:-}" ]; then', 1, true) ~= nil)

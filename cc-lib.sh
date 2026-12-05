@@ -1654,7 +1654,9 @@ CC_NOTES_DIR="${CC_NOTES_DIR:-${HOME}/.claude/cc-notes}"
 # worktree -- a summary can drop how a unit finishes -- and is short, so it comes right after the lease.
 # 2026-10-14: "crossings" -- Shepherd's notes on text this session wrote for another project (a Deny's
 # note, what went out after Adam's edit) while it wasn't live -- is short too, right after the tickets.
-CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose handoff mailbox"
+# 2026-12-05: "plan" (the project plan) is one line too, right after onpurpose: where the stories are
+# and that a TODO.md item serving a story leads with its id -- only when the stories carry ids.
+CC_CONTEXT_PARTS="notes lease finish tickets crossings onpurpose plan handoff mailbox"
 CC_CONTEXT_MAX=8000
 CC_PENDING_MAX_AGE=3600   # a respawn's note nobody took within the hour is stale
 
@@ -1998,6 +2000,29 @@ _cc_ctx_onpurpose() { # $1 source, $2 key, $3 cwd
   case "$root" in *[[:cntrl:]]*) return 0 ;; esac
   [ -f "$root/DECISIONS.md" ] || return 0
   printf 'This repo lists what it does on purpose in %s/DECISIONS.md. Read it before changing anything it lists: those are deliberate choices, not bugs to fix.\n' "$root"
+}
+
+# The plan part of cc_session_context (2026-12-05): Adam has no project manager, so a project's
+# plan is its own files -- stories that lead with an id in spec/product/user-stories.md, and each
+# story's acceptance checks as the TODO.md lines that lead with that id (cc-pm.sh stages a story
+# from them). A session that doesn't know the convention writes checks no story can claim. When
+# the project's stories carry ids, one line says where they are and how a check is written, at
+# every start, /clear and compaction. The project is its MAIN checkout (a worktree's session is
+# pointed there) or, outside a repo, the folder itself, as cc-pm.sh reads it. A pointer, never
+# the stories' text; a root whose path holds a control character is never named. It does not tell
+# the session to run /pm: a batch unit reads this too, and an interview there would land on cards.
+_cc_ctx_plan() { # $1 source, $2 key, $3 cwd
+  local cwd="$3" root f
+  case "$cwd" in /*) ;; *) return 0 ;; esac
+  [ -d "$cwd" ] || return 0
+  root="$(cc_repo_root "$cwd" 2>/dev/null)" || return 0
+  case "$root" in /*) ;; *) return 0 ;; esac
+  case "$root" in *[[:cntrl:]]*) return 0 ;; esac
+  f="$root/spec/product/user-stories.md"
+  [ -f "$f" ] || return 0
+  # a story bullet that leads with an id (the grammar is cc-pm.sh's LEADRE; first id only)
+  grep -Eq '^ ? ? ?[-*] [A-Z][A-Z0-9]{0,9}-[0-9]{1,6}[:,]' "$f" 2>/dev/null || return 0
+  printf 'This project keeps its plan in %s: each story leads with an id, and a story'"'"'s acceptance checks are the TODO.md lines that lead with that id. When a TODO.md item you add serves a story, start it with the story'"'"'s id (`- [ ] US-012: ...`); a bug or a chore carries none. If you are asked for something no story covers, say so in your final message instead of building it silently. `~/.claude/cc-pm.sh status` shows where every story stands.\n' "$f"
 }
 
 # The tickets part of cc_session_context (cross-repo tickets, build program unit 29, 2026-09-29):
