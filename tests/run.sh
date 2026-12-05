@@ -553,6 +553,9 @@ echo ""
 echo "== bash: the project plan -- each story's stage from the TODO.md lines that lead with its id and Adam's own My List marks, archive included; read-only; a session reads only its own project (cc-pm.sh) =="
 bash "$DIR/pm.test.sh" || fail=1
 echo ""
+echo "== lua: a project's plan is its main checkout's -- the stories tab from a subfolder, a worktree, a branch-only copy, a plain folder; a save lands in the file that was loaded (behavioral, stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/plan-root.test.lua" || fail=1
+echo ""
 echo "== bash: the /pm skill -- its frontmatter and marker, every file listed in SHIPPED, and its format examples read by cc-pm.sh as the stages it says they are (skills/pm) =="
 bash "$DIR/skill-pm.test.sh" || fail=1
 echo ""

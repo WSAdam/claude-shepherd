@@ -10979,6 +10979,42 @@ function FX.launchDirOf(it)
   return launch or nil
 end
 
+-- ---- The project plan (2026-12-05) ----
+-- A session's plan is its PROJECT's: the repo's main checkout (core.planRoot), wherever the
+-- session stands. The stories tab read <cwd>/spec/product/user-stories.md, so a session that had
+-- cd'd into a subfolder, or sat in a worktree, showed another copy or no tab. Both lookups below
+-- are cached (FX.launchDirOf, FX.repoIdentity -- annotateStacks has already asked): no git here.
+function FX.planRootOf(it)
+  if type(it) ~= "table" or it.remote then return nil end
+  local launch = FX.launchDirOf(it)
+  return core.planRoot(it, launch, launch and FX.repoIdentity(launch) or nil)
+end
+-- The stories file a session shows: path, the branch it waits on when only a worktree's branch
+-- has it (nil when it is the main checkout's), and the plan root.
+function FX.planStoriesFor(it)
+  local root = FX.planRootOf(it)
+  if not root then return nil end
+  local path, branchOnly = core.planStoriesFile(root, it.wtRoot, FX.fileExists)
+  if not path then return nil end
+  local branch = nil
+  if branchOnly then branch = (type(it.branch) == "string" and it.branch ~= "" and it.branch) or "a branch" end
+  return path, branch, root
+end
+-- The stories tab's gate, stamped on every local tile: one stat per plan root per tick (the
+-- gate used to stat <cwd>/... per session). After FX.annotateStacks -- it reads mainRoot/wtRoot.
+function FX.annotatePlanFiles(list)
+  local memo = {}
+  for _, it in ipairs(list or {}) do
+    it.has_user_stories = nil
+    local root = FX.planRootOf(it)
+    if root then
+      local k = root .. "|" .. tostring(it.wtRoot or "")
+      if memo[k] == nil then memo[k] = (core.planStoriesFile(root, it.wtRoot, FX.fileExists) ~= nil) end
+      it.has_user_stories = memo[k] or nil
+    end
+  end
+end
+
 function FX.refreshSchedLocks(list, force)
   local st, cfg = FX._schedLock, loadConfig()
   if core.config(cfg, "schedLock.enabled", true) == false then
@@ -12789,22 +12825,23 @@ local function handleBridgeMsg(msg)
   end
   if a == "detail-stories" then
     -- User Stories tab: read + parse the project's spec/product/user-stories.md. The
-    -- path is FIXED relative to the session cwd (no client-supplied path component ->
-    -- no traversal surface). Local-only; the tab is gated on has_user_stories so this
-    -- only fires for sessions whose cwd actually has the file.
+    -- path is FIXED relative to the session's plan root (no client-supplied path component
+    -- -> no traversal surface). Local-only; the tab is gated on has_user_stories so this
+    -- only fires for sessions whose project actually has the file.
     local key = tostring(payload.v or "")
     local it = byKey[key]
     local function reply(tbl)
       pcall(function() wv:evaluateJavaScript("window.ccStories("
         .. jsString(key) .. ", " .. hs.json.encode(tbl) .. ")") end)
     end
-    if not it or it.remote or not it.cwd or it.cwd == "" then reply({ missing = true }); return end
-    local path = it.cwd .. "/spec/product/user-stories.md"
-    local content = FX.fileExists(path) and FX.readFile(path) or nil
+    if not it or it.remote then reply({ missing = true }); return end
+    -- 2026-12-05: the project's plan root, not the session's cwd (FX.planStoriesFor)
+    local path, branchOnly = FX.planStoriesFor(it)
+    local content = path and FX.readFile(path) or nil
     if content == nil then reply({ missing = true }); return end
     local doc = core.parseUserStories(content)
     reply({ blocks = doc.blocks, areas = doc.areas, hash = core.cheapHash(content),
-            path = "spec/product/user-stories.md" })
+            path = "spec/product/user-stories.md", branchOnly = branchOnly })
     return
   end
   if a == "stories-save" then
@@ -12819,9 +12856,11 @@ local function handleBridgeMsg(msg)
       pcall(function() wv:evaluateJavaScript("window.ccStoriesSaved("
         .. jsString(key) .. ", " .. hs.json.encode(tbl) .. ")") end)
     end
-    if not it or it.remote or not it.cwd or it.cwd == "" then reply({ ok = false, error = "no-project" }); return end
-    local path = it.cwd .. "/spec/product/user-stories.md"
-    local current = FX.fileExists(path) and FX.readFile(path) or nil
+    if not it or it.remote then reply({ ok = false, error = "no-project" }); return end
+    -- the same file the load read (FX.planStoriesFor); the hash guard below refuses any other
+    local path, branchOnly = FX.planStoriesFor(it)
+    if not path then reply({ ok = false, error = "missing" }); return end
+    local current = FX.readFile(path)
     -- core.storiesSaveDecision owns the pure guard order (missing/changed/bad-payload/
     -- empty-refused) + serialization. NB the hash check is a best-effort OPTIMISTIC guard,
     -- NOT a lock: an external write landing between this re-read and writeFileAtomic's
@@ -12831,7 +12870,8 @@ local function handleBridgeMsg(msg)
     if not dec.ok then reply({ ok = false, error = dec.error }); return end
     if not FX.writeFileAtomic(path, dec.text) then reply({ ok = false, error = "write-failed" }); return end
     local doc = core.parseUserStories(dec.text)
-    reply({ ok = true, blocks = doc.blocks, areas = doc.areas, hash = core.cheapHash(dec.text) })
+    reply({ ok = true, blocks = doc.blocks, areas = doc.areas, hash = core.cheapHash(dec.text),
+            branchOnly = branchOnly })
     return
   end
   -- Compare tab (2026-10-27; it replaced the Requirements tab): the board, the same on every card.
@@ -14635,6 +14675,7 @@ local HTML = [[
   #d-stories .us-head { display:flex; align-items:center; gap:8px; margin:2px 0 8px; }
   #d-stories .us-path { color:var(--muted); font-size:11px; flex:1; word-break:break-all; }
   #d-stories .us-dirty { color:var(--warn); font-size:11px; }
+  #d-stories .us-branch { color:var(--warn); font-size:11px; }
   #d-stories .us-save { background:var(--surface); color:var(--accent-text); border:1px solid var(--accent);
                         border-radius:7px; padding:3px 12px; font-size:12px; cursor:pointer; flex:0 0 auto; }
   #d-stories .us-save[disabled] { color:var(--dim); border-color:var(--border); cursor:default; }
@@ -17491,7 +17532,10 @@ local HTML = [[
       var d = STORIES.data;
       if(d === null){ box.innerHTML = '<div class="tl-empty">Loading user stories…</div>'; return; }
       if(d && d.missing){ box.innerHTML = '<div class="tl-empty">No spec/product/user-stories.md in this project.</div>'; return; }
+      // 2026-12-05: the plan is the main checkout's; stories that so far exist only on this
+      // instance's branch say so (FX.planStoriesFor)
       var html = '<div class="us-head"><span class="us-path">' + esc((d && d.path) || "spec/product/user-stories.md")
+        + (d && d.branchOnly ? ' <span class="us-branch" title="These stories exist only on that branch so far. The main checkout has none.">⎇ ' + esc(d.branchOnly) + ' · not on main yet</span>' : '')
         + (STORIES.dirty ? ' <span class="us-dirty">● unsaved</span>' : '') + '</span>'
         + '<button class="us-save"' + (STORIES.dirty ? '' : ' disabled') + ' onclick="storiesSave()">Save</button></div>';
       if(STORIES.flash){ html += '<div class="us-flash">' + esc(STORIES.flash) + '</div>'; }
@@ -23225,12 +23269,8 @@ function FX._refreshBody()
       it.bg_active = it.bg_active or it.bg_jobs > 0
     end
 
-    -- User Stories tab gate: does this project carry spec/product/user-stories.md?
-    -- Cheap stat (local sessions only -- remote tiles have no local cwd). Drives the
-    -- conditional "User Stories" detail tab (renderTabBar skips it when absent).
-    if it.cwd and it.cwd ~= "" and not it.remote then
-      it.has_user_stories = FX.fileExists(it.cwd .. "/spec/product/user-stories.md") or nil
-    end
+    -- (2026-12-05: the stories tab's gate moved to FX.annotatePlanFiles, after the stack
+    -- identity is known -- a project's plan is its main checkout's, not this session's cwd's.)
 
     -- L5 OS-native banner on a fresh rising edge into approval/done (off by default;
     -- gated by bannerOn so we don't even build the decision when disabled).
@@ -23656,6 +23696,7 @@ function FX._refreshBody()
   -- session that entered a sibling worktree finds its launch folder through its origin.
   FX.annotateOrigins(list)   -- the window each session lives in (see FX.annotateOrigins)
   FX.annotateStacks(list, labels, cfg)
+  FX.annotatePlanFiles(list)   -- 2026-12-05: the stories tab's gate, by plan root (needs the stack identity)
   -- 2026-09-29: the overlap radar's line on each worktree tile -- after the stacks (it reads
   -- repoKey/wtRoot); a read of the cached scan, never a scan (FX.radarTimer runs those)
   do

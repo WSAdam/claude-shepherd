@@ -2122,7 +2122,7 @@ do
   check("stories: backend load + save handlers",
         src:find('a == "detail-stories"', 1, true) ~= nil and src:find('a == "stories-save"', 1, true) ~= nil)
   check("stories: load reads the FIXED project path + parses via core",
-        src:find('"/spec/product/user-stories.md"', 1, true) ~= nil
+        core.PLAN_STORIES_REL == "/spec/product/user-stories.md"
         and src:find("core.parseUserStories(content)", 1, true) ~= nil)
   -- The save GUARDS (missing/changed/bad-payload/empty-refused + serialize) are pure in
   -- core.storiesSaveDecision and tested behaviorally in core.test.lua; here we only pin
@@ -2134,8 +2134,18 @@ do
   check("stories: tab gated on per-item has_user_stories (bar + selection fallback)",
         src:find('t.id === "stories" && !itemHasStories(selectedKey)', 1, true) ~= nil
         and src:find('detailTab === "stories" && !itemHasStories(key)', 1, true) ~= nil)
-  check("stories: per-item flag set from a cheap stat in refresh",
-        src:find('it.has_user_stories = FX.fileExists(it.cwd .. "/spec/product/user-stories.md")', 1, true) ~= nil)
+  -- 2026-12-05 (requirement change, Adam's project plan): the flag used to be a stat of
+  -- <session cwd>/spec/product/user-stories.md, so a session in a subfolder or a worktree lost the
+  -- tab. It is the project's plan root now, stamped after the stack identity is known
+  -- (tests/plan-root.test.lua runs it for real).
+  check("stories: per-item flag set from the project's plan root, never the session's cwd",
+        src:find("it.has_user_stories = memo[k] or nil", 1, true) ~= nil
+        and src:find("FX.annotatePlanFiles(list)", 1, true) ~= nil
+        and src:find('it.cwd .. "/spec/product/user-stories.md"', 1, true) == nil)
+  check("stories: both handlers read the file through FX.planStoriesFor",
+        select(2, src:gsub("local path, branchOnly = FX.planStoriesFor%(it%)", "")) == 2)
+  check("stories: a branch-only copy says so in the header, escaped",
+        src:find("esc(d.branchOnly)", 1, true) ~= nil)
   check("stories: lazy-loads on tab activation (not the 1Hz tick)",
         src:find('send("detail-stories", selectedKey)', 1, true) ~= nil)
   check("stories: staged add/edit/delete/save JS present",

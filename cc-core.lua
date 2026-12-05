@@ -16377,6 +16377,41 @@ function M.planLeadIds(text)
   end
 end
 
+-- Where a session's project keeps its plan: the repo's MAIN checkout, wherever the session
+-- stands -- a worktree, a subfolder it cd'd into, a subfolder it was launched in. `launchDir`
+-- and `ident` are the session's launch folder and that folder's { toplevel, commonDir }
+-- (FX.launchDirOf / FX.repoIdentity, both cached). A bare repo's worktree has no main checkout
+-- (its own toplevel); a folder that is no repo is the launch folder; a remote tile has no local
+-- plan. (2026-12-05: the stories tab read <cwd>/spec/product/..., so instances of one project
+-- showed different stories, or no tab.)
+function M.planRoot(it, launchDir, ident)
+  if type(it) ~= "table" or it.remote then return nil end
+  if type(it.mainRoot) == "string" and it.mainRoot ~= "" then return it.mainRoot end
+  if type(ident) == "table" then
+    local main = M.repoMainRoot(ident.commonDir)
+    if main then return main end
+    if type(ident.toplevel) == "string" and ident.toplevel ~= "" then return ident.toplevel end
+  end
+  if type(launchDir) == "string" and launchDir ~= "" then return launchDir end
+  if type(it.cwd) == "string" and it.cwd ~= "" then return it.cwd end
+  return nil
+end
+
+-- Which copy of the stories file a session shows: the plan root's, else -- stories that so far
+-- exist only on the branch of the worktree it is in -- that worktree's, flagged. Returns
+-- path, branchOnly (or nil). `exists` is FX.fileExists.
+M.PLAN_STORIES_REL = "/spec/product/user-stories.md"
+function M.planStoriesFile(root, wtRoot, exists)
+  if type(root) ~= "string" or root == "" or type(exists) ~= "function" then return nil end
+  local main = root .. M.PLAN_STORIES_REL
+  if exists(main) then return main, false end
+  if type(wtRoot) == "string" and wtRoot ~= "" and wtRoot ~= root then
+    local wt = wtRoot .. M.PLAN_STORIES_REL
+    if exists(wt) then return wt, true end
+  end
+  return nil
+end
+
 -- A cheap, stable content hash (32-bit djb2) for the on-disk file -- the panel echoes the
 -- hash it loaded and the save handler refuses to write if the file changed underneath
 -- (an external edit), so a stale panel can't silently clobber it. Pure. NB: this is a

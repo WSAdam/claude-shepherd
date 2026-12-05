@@ -15877,5 +15877,41 @@ do
   eq("the first lead id is a story's own id", core.planLeadIds("US-012: As a **guest**, I want …")[1], "US-012")
 end
 
+-- ---- The plan belongs to the project, not to where a session stands (2026-12-05) ----
+-- 2026-12-05: the User Stories tab read <session cwd>/spec/product/user-stories.md. A session
+-- that had cd'd into a subfolder, or sat in a worktree, saw another copy or no tab at all, so one
+-- project's card showed different stories from instance to instance.
+do
+  local MAIN = "/r/shop"
+  local ident = { toplevel = MAIN, commonDir = MAIN .. "/.git" }
+  eq("a session at the main checkout reads the main checkout's plan",
+     core.planRoot({ cwd = MAIN .. "/src/deep", mainRoot = MAIN, wtRoot = MAIN }, MAIN, ident), MAIN)
+  eq("a session in a worktree reads the main checkout's plan",
+     core.planRoot({ cwd = "/r/shop-fix", mainRoot = MAIN, wtRoot = "/r/shop-fix" }, "/r/shop-fix",
+       { toplevel = "/r/shop-fix", commonDir = MAIN .. "/.git" }), MAIN)
+  eq("a session launched in a subfolder of a repo (its own card, no mainRoot) still reads the repo's plan",
+     core.planRoot({ cwd = MAIN .. "/tools" }, MAIN .. "/tools", ident), MAIN)
+  eq("a worktree of a bare repo has no main checkout: that worktree",
+     core.planRoot({ cwd = "/r/wt" }, "/r/wt", { toplevel = "/r/wt", commonDir = "/r/bare.git" }), "/r/wt")
+  eq("a folder that is no repo: the folder the session launched in, not where it cd'd to",
+     core.planRoot({ cwd = "/p/notes/sub" }, "/p/notes", nil), "/p/notes")
+  eq("no launch folder known: the cwd", core.planRoot({ cwd = "/p/x" }, nil, nil), "/p/x")
+  eq("a remote tile has no local plan", core.planRoot({ cwd = "/p/x", remote = { host = "h" } }, "/p/x", nil), nil)
+  eq("nothing to go on: no plan", core.planRoot({}, nil, nil), nil)
+  eq("not a tile: no plan", core.planRoot(nil, "/p/x", nil), nil)
+
+  local function on(set) return function(p) return set[p] == true end end
+  local S = "/spec/product/user-stories.md"
+  local p, branchOnly = core.planStoriesFile(MAIN, "/r/shop-fix", on({ [MAIN .. S] = true, ["/r/shop-fix" .. S] = true }))
+  eq("the main checkout's stories win over a worktree's copy", p, MAIN .. S)
+  eq("...and are not flagged as branch-only", branchOnly, false)
+  p, branchOnly = core.planStoriesFile(MAIN, "/r/shop-fix", on({ ["/r/shop-fix" .. S] = true }))
+  eq("stories that exist only on a worktree's branch are still shown", p, "/r/shop-fix" .. S)
+  eq("...flagged as not on main yet", branchOnly, true)
+  eq("no stories anywhere: no file", (core.planStoriesFile(MAIN, "/r/shop-fix", on({}))), nil)
+  eq("the main checkout itself has no branch-only copy", (core.planStoriesFile(MAIN, MAIN, on({}))), nil)
+  eq("no root: no file", (core.planStoriesFile(nil, nil, on({}))), nil)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)
