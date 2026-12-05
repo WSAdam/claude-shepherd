@@ -16412,6 +16412,103 @@ function M.planStoriesFile(root, wtRoot, exists)
   return nil
 end
 
+-- cc-pm.sh's `status --json`, clamped to what the panel has words for. The panel never computes
+-- a stage (the rule lives in the script); this only keeps a stage, sub-state, box or mark it
+-- doesn't know from becoming a label or a class name, and gives every list a table. Texts stay
+-- texts: every sink escapes them. Returns the plan, or nil for anything that isn't one.
+M.PLAN_STAGES = { scoped = true, planned = true, progress = true, toverify = true, verified = true, baseline = true }
+M.PLAN_SUBS = { live = true, run = true }
+M.PLAN_MARKS = { you = true, run = true, none = true, gone = true }
+M.PLAN_STATES = { ok = true, none = true, ["no-ids"] = true }
+M.PLAN_MYLIST = { ok = true, ["not-enrolled"] = true, ["no-store"] = true, unreadable = true }
+M.PLAN_COUNTS = { "stories", "baseline", "scoped", "planned", "progress", "toverify", "verified",
+                  "stalled", "flows", "checks", "toClick" }
+M.PLAN_MAX_STORIES = 2000
+M.PLAN_MAX_ROWS = 200
+do
+  local function str(v) return type(v) == "string" and v or "" end
+  local function isId(v) local ids = M.planLeadIds(str(v) .. ":"); return #ids == 1 and ids[1] == v end
+  local function strings(t, cap)
+    local out = {}
+    if type(t) ~= "table" then return out end
+    for _, v in ipairs(t) do
+      if type(v) == "string" and #out < (cap or 500) then out[#out + 1] = v end
+    end
+    return out
+  end
+  local function rows(t)
+    local out = {}
+    if type(t) ~= "table" then return out end
+    for _, r in ipairs(t) do
+      if type(r) == "table" and #out < M.PLAN_MAX_ROWS then
+        local box = (r.box == "x" or r.box == "~") and r.box or " "
+        out[#out + 1] = { text = str(r.text), box = box, mark = M.PLAN_MARKS[r.mark] and r.mark or "none",
+                          live = r.live == true, last = tonumber(r.last) }
+      end
+    end
+    return out
+  end
+  local function staged(o)
+    local stage = M.PLAN_STAGES[o.stage] and o.stage or nil
+    return stage, (stage and M.PLAN_SUBS[o.sub] and o.sub or nil)
+  end
+
+  function M.parsePlanStatus(text)
+    if type(text) ~= "string" or text == "" or not M.json then return nil end
+    local ok, d = pcall(function() return M.json.decode(text) end)
+    if not ok or type(d) ~= "table" or d.v ~= 1 or not M.PLAN_STATES[d.plan] then return nil end
+    local out = { v = 1, root = str(d.root), at = tonumber(d.at), plan = d.plan,
+                  mylist = M.PLAN_MYLIST[d.mylist] and d.mylist or "no-store",
+                  stories = {}, flows = {}, counts = {}, orphans = {}, onBranch = {} }
+    for _, s in ipairs(type(d.stories) == "table" and d.stories or {}) do
+      if type(s) == "table" and isId(s.id) and #out.stories < M.PLAN_MAX_STORIES then
+        local stage, sub = staged(s)
+        out.stories[#out.stories + 1] = { id = s.id, area = str(s.area), text = str(s.text), stage = stage, sub = sub,
+          stalled = s.stalled == true, last = tonumber(s.last), rows = rows(s.rows) }
+      end
+    end
+    for _, f in ipairs(type(d.flows) == "table" and d.flows or {}) do
+      if type(f) == "table" and isId(f.id) and #out.flows < M.PLAN_MAX_STORIES then
+        local stage, sub = staged(f)
+        out.flows[#out.flows + 1] = { id = f.id, title = str(f.title), stories = strings(f.stories),
+          unknown = strings(f.unknown), stage = stage, sub = sub, rows = rows(f.rows) }
+      end
+    end
+    local c = type(d.counts) == "table" and d.counts or {}
+    for _, k in ipairs(M.PLAN_COUNTS) do out.counts[k] = tonumber(c[k]) or 0 end
+    out.noId, out.unlinked, out.dupes = strings(d.noId), strings(d.unlinked), strings(d.dupes)
+    for _, o in ipairs(type(d.orphans) == "table" and d.orphans or {}) do
+      if type(o) == "table" and type(o.id) == "string" and #out.orphans < 500 then
+        out.orphans[#out.orphans + 1] = { id = o.id, text = str(o.text) }
+      end
+    end
+    for _, b in ipairs(type(d.onBranch) == "table" and d.onBranch or {}) do
+      if type(b) == "table" and #out.onBranch < 100 then
+        out.onBranch[#out.onBranch + 1] = { branch = str(b.branch), count = tonumber(b.count) or 0, ids = strings(b.ids) }
+      end
+    end
+    return out
+  end
+end
+
+-- When to ask cc-pm.sh again for a plan root. `entry` is FX._plan[root]: { at, data, failed,
+-- stale, running = { at, task } }. One run per root at a time; an answer is good for `ttl`
+-- seconds unless something marked it stale (My List changed, a plan file's mtime moved); a run
+-- that never answered within `deadline` is given up. A failed run counts as an answer for the
+-- ttl, so a missing script isn't retried every tick. -> "fresh" | "start" | "wait" | "restart".
+function M.planFetchStep(entry, now, ttl, deadline)
+  now = tonumber(now) or 0
+  if type(entry) ~= "table" then return "start" end
+  local r = entry.running
+  if type(r) == "table" then
+    if now - (tonumber(r.at) or 0) > (tonumber(deadline) or 60) then return "restart" end
+    return "wait"
+  end
+  if entry.stale then return "start" end
+  if tonumber(entry.at) and now - entry.at < (tonumber(ttl) or 15) then return "fresh" end
+  return "start"
+end
+
 -- A cheap, stable content hash (32-bit djb2) for the on-disk file -- the panel echoes the
 -- hash it loaded and the save handler refuses to write if the file changed underneath
 -- (an external edit), so a stale panel can't silently clobber it. Pure. NB: this is a
@@ -19008,7 +19105,7 @@ M.DETAIL_TABS = {
   { id = "decisions",  label = "Decisions" },
   { id = "usage",      label = "Usage" },
   { id = "changes",    label = "Changes" },
-  { id = "stories",    label = "User Stories" },  -- gated: shows only when spec/product/user-stories.md exists
+  { id = "stories",    label = "Plan" },  -- gated on spec/product/user-stories.md; 2026-12-05: was "User Stories" (the id stays, so pinned tabs do)
   { id = "compare",    label = "Compare" },     -- 2026-10-27: replaces Requirements; the same board on every card
 }
 M.DETAIL_TAB_DEFAULT = "activity"

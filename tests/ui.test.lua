@@ -2146,6 +2146,30 @@ do
         select(2, src:gsub("local path, branchOnly = FX.planStoriesFor%(it%)", "")) == 2)
   check("stories: a branch-only copy says so in the header, escaped",
         src:find("esc(d.branchOnly)", 1, true) ~= nil)
+  -- 2026-12-05: the Plan view. Its behaviour is tests/plan-view.test.js (the shipped helpers),
+  -- tests/plan-view.browser.test.js (the DOM) and tests/plan-panel.test.lua (the round trip);
+  -- these pin the seams those can't see.
+  local tabLabel
+  for _, t in ipairs(core.DETAIL_TABS) do if t.id == "stories" then tabLabel = t.label end end
+  check("plan: the tab is labelled Plan and keeps its id (so pinned tabs survive)", tabLabel == "Plan")
+  check("plan: the panel asks with detail-plan and is answered through ccStoriesPlan",
+        src:find('a == "detail-plan"', 1, true) ~= nil and src:find('send("detail-plan", selectedKey)', 1, true) ~= nil
+        and src:find("window.ccStoriesPlan = function(key, plan){", 1, true) ~= nil)
+  local runner = src:match("function FX%.planRefresh%(root, onDone%).-\nend\n") or ""
+  check("plan: FX.planRefresh exists", runner ~= "")
+  check("plan: it runs cc-pm.sh as a background task, never through hs.execute",
+        runner:find("FX.taskToFiles(", 1, true) ~= nil and runner:find("hs.execute", 1, true) == nil)
+  check("plan: one decision says whether to run (core.planFetchStep)",
+        runner:find("core.planFetchStep(e, now, FX.PLAN_TTL, FX.PLAN_DEADLINE)", 1, true) ~= nil)
+  check("plan: the answer is clamped before it reaches the webview (core.parsePlanStatus)",
+        runner:find("core.parsePlanStatus(out)", 1, true) ~= nil)
+  check("plan: an answer never repaints over a story being edited",
+        src:find("PLAN.key = key; PLAN.data = plan || null;\n      if(STORIES.editing) return;", 1, true) ~= nil)
+  check("plan: a stage's label and class come from the fixed table only",
+        src:find('if(typeof st !== "string" || !PLAN_STAGE.hasOwnProperty(st)) return "";', 1, true) ~= nil)
+  -- CLAUDE.md: never type a slash command into a tab. The hint to run /pm is words on the tab.
+  check("plan: nothing in the panel sends or types /pm",
+        src:find('send("pm', 1, true) == nil and src:find('"/pm ', 1, true) == nil)
   check("stories: lazy-loads on tab activation (not the 1Hz tick)",
         src:find('send("detail-stories", selectedKey)', 1, true) ~= nil)
   check("stories: staged add/edit/delete/save JS present",

@@ -15913,5 +15913,74 @@ do
   eq("no root: no file", (core.planStoriesFile(nil, nil, on({}))), nil)
 end
 
+-- ---- The Plan view reads cc-pm.sh's answer, and only what it knows (2026-12-05) ----
+-- The panel never computes a stage: cc-pm.sh does, in a background task, and prints JSON. What
+-- reaches the webview is that answer clamped to the shape below, so a stage or a mark the panel
+-- has no word for can't become a class name or a label.
+do
+  local J = core.json.encode
+  local good = J({ v = 1, root = "/r/shop", at = 1790000000, plan = "ok", mylist = "ok",
+    stories = {
+      { id = "US-001", area = "Checkout", text = "As a **guest**, I want to pay.", stage = "verified",
+        last = 1790000500, stalled = false,
+        rows = { { text = "US-001: Card works (checkout)", box = "x", mark = "you", live = false, last = 1790000500 } } },
+      { id = "US-002", area = "Checkout", text = "As a **guest**, I want a receipt.", stage = "toverify", sub = "live",
+        stalled = false, rows = { { text = "US-002: Mail <b>sent</b>", box = "~", mark = "none", live = true } } },
+      { id = "US-003", area = "Admin", text = "x", stage = "hacked\"><img>", sub = "weird", stalled = "yes",
+        rows = { { text = 42, box = "Q", mark = "root", live = "no" }, "junk" } },
+      { id = "not an id", area = "Admin", text = "dropped", stage = "scoped", rows = {} },
+      "junk",
+    },
+    flows = { { id = "F-01", title = "Guest pays", stories = { "US-001", 7, "US-002" }, unknown = { "US-050" },
+                stage = "toverify", sub = "live", rows = {} } },
+    counts = { stories = 3, baseline = 0, scoped = 0, planned = 0, progress = 0, toverify = 1, verified = 1,
+               stalled = 0, flows = 1, checks = 3, toClick = 1, extra = "ignored" },
+    noId = { "As an **owner**, I want a name." }, unlinked = { "Fix a test (tests)" },
+    orphans = { { id = "US-099", text = "US-099: nobody's" } }, dupes = { "US-001" },
+    onBranch = { { branch = "feat/x", root = "/r/shop-x", count = 2, ids = { "US-002" } } } })
+  local p = core.parsePlanStatus(good)
+  check("a cc-pm.sh answer parses", type(p) == "table")
+  p = p or { stories = {}, flows = {}, counts = {} }
+  eq("plan and mylist come through", tostring(p.plan) .. "/" .. tostring(p.mylist), "ok/ok")
+  eq("a story with a real id is kept, one without is dropped", #p.stories, 3)
+  eq("a known stage comes through", p.stories[1].stage, "verified")
+  eq("...with its checks", p.stories[1].rows[1].mark, "you")
+  eq("a sub-state comes through", p.stories[2].sub, "live")
+  eq("a check's text is kept as text (the panel escapes it)", p.stories[2].rows[1].text, "US-002: Mail <b>sent</b>")
+  eq("a stage the panel has no word for is dropped, never passed on", p.stories[3].stage, nil)
+  eq("...and so is an unknown sub-state", p.stories[3].sub, nil)
+  eq("...stalled is only ever true or false", p.stories[3].stalled, false)
+  eq("a check row that isn't one is dropped", #p.stories[3].rows, 1)
+  eq("an unknown box reads as open", p.stories[3].rows[1].box, " ")
+  eq("an unknown mark reads as none", p.stories[3].rows[1].mark, "none")
+  eq("a non-string text reads as empty", p.stories[3].rows[1].text, "")
+  eq("a non-boolean live reads as false", p.stories[3].rows[1].live, false)
+  eq("a journey keeps the ids it lists, strings only", table.concat(p.flows[1].stories, ","), "US-001,US-002")
+  eq("...and the ones nobody declared", table.concat(p.flows[1].unknown, ","), "US-050")
+  eq("counts are numbers, known names only", tostring(p.counts.verified) .. "/" .. tostring(p.counts.extra), "1/nil")
+  eq("stories with no id are listed", p.noId[1], "As an **owner**, I want a name.")
+  eq("unlinked work is listed", p.unlinked[1], "Fix a test (tests)")
+  eq("ids no story declares are listed", p.orphans[1].id, "US-099")
+  eq("checks waiting on a branch are listed", p.onBranch[1].branch .. ":" .. tostring(p.onBranch[1].count), "feat/x:2")
+  eq("the plan root comes through", p.root, "/r/shop")
+  eq("not JSON: no plan", core.parsePlanStatus("❌ cc-pm: jq is required"), nil)
+  eq("empty: no plan", core.parsePlanStatus(""), nil)
+  eq("another version's answer: no plan", core.parsePlanStatus(J({ v = 2, plan = "ok", stories = {} })), nil)
+  eq("an answer with no plan word: no plan", core.parsePlanStatus(J({ v = 1, stories = {} })), nil)
+  local none = core.parsePlanStatus(J({ v = 1, root = "/r/x", plan = "none", mylist = "no-store" }))
+  eq("a project with no plan still answers", none and none.plan, "none")
+  eq("...with empty lists, never nil ones", none and (#none.stories + #none.flows + #none.noId), 0)
+
+  -- when to ask cc-pm.sh again
+  eq("nothing known yet: start a run", core.planFetchStep(nil, 100, 15, 60), "start")
+  eq("an answer younger than the ttl is fresh", core.planFetchStep({ at = 90, data = {} }, 100, 15, 60), "fresh")
+  eq("an answer older than the ttl: start a run", core.planFetchStep({ at = 80, data = {} }, 100, 15, 60), "start")
+  eq("an answer marked stale: start a run, however young", core.planFetchStep({ at = 99, data = {}, stale = true }, 100, 15, 60), "start")
+  eq("a run in flight: wait for it", core.planFetchStep({ running = { at = 95 } }, 100, 15, 60), "wait")
+  eq("...even when the last answer is stale (one run at a time)", core.planFetchStep({ at = 1, data = {}, stale = true, running = { at = 95 } }, 100, 15, 60), "wait")
+  eq("a run that never answered is given up and started again", core.planFetchStep({ running = { at = 10 } }, 100, 15, 60), "restart")
+  eq("a failed run is not retried before the ttl", core.planFetchStep({ at = 95, failed = true }, 100, 15, 60), "fresh")
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

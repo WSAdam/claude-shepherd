@@ -227,7 +227,8 @@ file. So each worktree Shepherd starts a session for gets its own **port** and *
 - **Changes**: the session folder's working tree: changed files with A/M/D/R/?? marks; click a file
   to expand its colorized, rename-aware diff. Read-only, local sessions only, with **↻ Refresh**.
   Only read-only git runs against the repo (`rev-parse`, `status`, `diff`).
-- **User Stories**: shown only when the project has `spec/product/user-stories.md` (below).
+- **Plan**: the project's user stories, each with its stage and checks; shown only when the
+  project has `spec/product/user-stories.md` (below).
 - **Compare**: a weekly leaderboard of you against up to 5 GitHub users (below). The same board on
   every card.
 
@@ -282,10 +283,34 @@ counting at once. Until that check has answered, a job counts for 30 minutes aft
 (`subagents.jobMaxMinutes`). While a job counts, the card also isn't
 offered to Close selected, closed after its merge, or ended as a tab-less leftover.
 
-### User Stories tab
+### Plan tab
 
 Shown **only when** the session's project has `spec/product/user-stories.md` (it appears and
-disappears live if the file is created or deleted). It lists the stories grouped by capability area
+disappears live if the file is created or deleted). The file is the project's **main checkout's**,
+whichever instance you select: a session in a worktree or a subfolder shows the same plan. Stories
+that so far exist only on a worktree's branch are shown from there, marked "not on main yet".
+
+When stories lead with an id (`- US-012: As a …`), each row shows the id, a **stage** and how many
+of its checks are ticked and checked off:
+
+| Stage | Means |
+|---|---|
+| Scoped | The story has no checks yet. |
+| Planned | It has checks; none is ticked. |
+| In progress | Some checks are ticked, some are open. |
+| To verify | Every check is ticked, but you haven't checked them all off in My List. "needs live run" when a `[~]` check waits on one; "by run" when a Run selected run marked one. |
+| Verified | You checked off every check yourself. |
+| Shipped before plan | It shipped before the plan was adopted and has no checks. |
+
+A story's checks are the `TODO.md` lines that lead with its id (`- [ ] US-012: …`), so they are
+checked off in [My List](#my-list), never here. Click a stage to show or hide a story's checks.
+Under the areas, **Journeys** lists the end-to-end paths from `spec/product/flows.md`, each with its
+own checks and the stages of the stories it crosses. The line under the header counts stories by
+stage and says what waits on your click and what has drifted (a check naming an id no story
+declares, a story with no id). The stages come from `cc-pm.sh status`, run in the background; the
+panel never computes one, and a project whose stories carry no ids shows them as before.
+
+It lists the stories grouped by capability area
 (the `##` headings), with **+ Add story** per area; **double-click** a story to edit it inline,
 **✕** to delete it, and an explicit **Save** (staged edits, with an "● unsaved" indicator). A soft
 **⚠** flags any story that doesn't read "As a …, I want …, so that …". The file's other content (title, intro,

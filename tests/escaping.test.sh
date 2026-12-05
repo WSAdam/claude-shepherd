@@ -32,6 +32,17 @@ assert_eq "worklist item text is esc()'d"        "yes" "$(has 'esc(it.text')"
 # headings must be esc()'d before reaching the panel innerHTML (renderStories).
 assert_eq "user-story text is esc()'d"           "yes" "$(has 'esc(blk.text')"
 assert_eq "user-story area heading is esc()'d"   "yes" "$(has 'esc(g.area)')"
+# 2026-12-05 (Plan view): a story's id and body, a check's text and badge, a journey's id and
+# title, the summary and the notes all come from the project's own files (via cc-pm.sh)
+assert_eq "a story's id chip is esc()'d"          "yes" "$(has "esc(lead)")"
+assert_eq "a story's body is esc()'d"             "yes" "$(has "esc(lead ? storyBody(blk.text) : (blk.text || \"\"))")"
+assert_eq "a check's text is esc()'d"             "yes" "$(has 'esc(r.text)')"
+assert_eq "a check's badge is esc()'d"            "yes" "$(has 'esc(planCheckBadge(r))')"
+assert_eq "a stage chip's words are esc()'d"      "yes" "$(has 'esc(words)')"
+assert_eq "a journey's id and title are esc()'d"  "yes" "$(has "esc(f.id) + '</span><span class=\"us-txt\">' + esc(f.title)")"
+assert_eq "the plan summary is esc()'d"           "yes" "$(has 'esc(sum)')"
+assert_eq "the plan notes are esc()'d"            "yes" "$(has 'esc(note)')"
+assert_eq "the stories a journey crosses are esc()'d" "yes" "$(has 'return esc(id) + " " + esc(')"
 # commit stats (2026-09-25): commit subjects are anyone's text, and project names are relabels
 assert_eq "commit subject is esc()'d"            "yes" "$(has 'esc(c.subject')"
 assert_eq "commit project name is esc()'d"       "yes" "$(has 'esc(r.name')"

@@ -175,6 +175,9 @@ echo ""
 echo "== node: the detail pane's text drag-selects for ⌘C; buttons, tabs and cards don't (real browser) =="
 node "$DIR/detail-copy.browser.test.js" || fail=1
 echo ""
+echo "== node: the Plan tab -- each story's id, stage and checks; the stage under the text; a click opens the checks; an answer never repaints over an edit (real browser) =="
+node "$DIR/plan-view.browser.test.js" || fail=1
+echo ""
 echo "== node: My List -- a check-off lands at once, collapsed Done isn't built (real browser) =="
 node "$DIR/worklist-checkoff.browser.test.js" || fail=1
 echo ""
@@ -189,6 +192,9 @@ node "$DIR/worklist-search.browser.test.js" || fail=1
 echo ""
 echo "== node: My List lanes -- the panel's wlLane twin answers to tests/fixtures/worklist-lanes.tsv like core.worklistLane (behavioral, runs the shipped wlLane) =="
 node "$DIR/worklist-lanes.test.js" || fail=1
+echo ""
+echo "== node: the Plan view's shipped helpers -- the id a story leads with (plan-lines.tsv), stage chips, check badges, the summary and notes =="
+node "$DIR/plan-view.test.js" || fail=1
 echo ""
 echo "== node: My List lanes -- To do / To verify / All under the import row, Mark all marks the lane, MASTER, Archive, remembered across a reload (real browser) =="
 node "$DIR/worklist-lanes.browser.test.js" || fail=1
@@ -555,6 +561,9 @@ bash "$DIR/pm.test.sh" || fail=1
 echo ""
 echo "== lua: a project's plan is its main checkout's -- the stories tab from a subfolder, a worktree, a branch-only copy, a plain folder; a save lands in the file that was loaded (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/plan-root.test.lua" || fail=1
+echo ""
+echo "== lua: the Plan view's data -- cc-pm.sh in a background task, one run per project, kept a few seconds, a failed run leaves no status (behavioral, stubbed hs running the real script) =="
+HOME="$(mktemp -d)" lua "$DIR/plan-panel.test.lua" || fail=1
 echo ""
 echo "== bash: the /pm skill -- its frontmatter and marker, every file listed in SHIPPED, and its format examples read by cc-pm.sh as the stages it says they are (skills/pm) =="
 bash "$DIR/skill-pm.test.sh" || fail=1

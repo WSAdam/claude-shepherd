@@ -11015,6 +11015,67 @@ function FX.annotatePlanFiles(list)
   end
 end
 
+-- Where the plan stands, from cc-pm.sh -- the ONE place the stage rule lives -- in a background
+-- task: the script reads My List's archive (1.4MB on Adam's Mac), which must never be decoded on
+-- the panel's thread. One run per plan root at a time; an answer is kept FX.PLAN_TTL seconds
+-- unless FX.planMarkStale said its inputs moved (core.planFetchStep decides). A run that fails
+-- leaves NO status -- never an empty plan that would read as "nothing has drifted".
+FX.PLAN_TTL = 15
+FX.PLAN_DEADLINE = 60
+FX._plan = {}   -- plan root -> { at, data, failed, stale, staleSeq, running = { at, task, seq }, cbs = { fn... } }
+function FX.planScript() return CLAUDE_DIR .. "/cc-pm.sh" end
+function FX.planMarkStale(root)
+  local e = type(root) == "string" and FX._plan[root] or nil
+  if not e then return end
+  e.stale, e.staleSeq = true, (e.staleSeq or 0) + 1
+end
+-- onDone(plan or nil) is called once the answer is in (at once, for a fresh one).
+function FX.planRefresh(root, onDone)
+  if type(root) ~= "string" or root == "" then
+    if onDone then onDone(nil) end
+    return
+  end
+  local e = FX._plan[root] or {}
+  FX._plan[root] = e
+  local now = FX.now()
+  local step = core.planFetchStep(e, now, FX.PLAN_TTL, FX.PLAN_DEADLINE)
+  if step == "fresh" then
+    if onDone then onDone(e.data) end
+    return
+  end
+  e.cbs = e.cbs or {}
+  if onDone then e.cbs[#e.cbs + 1] = onDone end
+  if step == "wait" then return end
+  if step == "restart" and e.running and e.running.task then
+    pcall(function() e.running.task:terminate() end)   -- a hung run: reclaim the slot
+  end
+  local run = { at = now, seq = e.staleSeq or 0 }
+  local function settle(data, failed)
+    if e.running ~= run then return end
+    e.running, e.at, e.data, e.failed = nil, FX.now(), data, failed or nil
+    -- stale again only if something moved AFTER this run started
+    if (e.staleSeq or 0) == run.seq then e.stale = nil end
+    local cbs = e.cbs or {}
+    e.cbs = {}
+    for _, cb in ipairs(cbs) do pcall(cb, data) end
+  end
+  local ok, t = pcall(function()
+    -- env -u: a Hammerspoon started from inside a session would hand cc-pm.sh that session's id,
+    -- and the script lets a session read only its own project
+    return FX.taskToFiles("/usr/bin/env", function(code, out)
+      local data = (tonumber(code) == 0) and core.parsePlanStatus(out) or nil
+      if not data then print("[cc-dashboard] ⚠️ plan: cc-pm.sh gave no status for " .. tostring(root) .. " (exit " .. tostring(code) .. ")") end
+      settle(data, data == nil)
+    end, { "-u", "CLAUDE_CODE_SESSION_ID", "/bin/bash", FX.planScript(), "status", "--json", "--root", root })
+  end)
+  run.task = (ok and t) or nil
+  e.running = run
+  if not (run.task and run.task:start()) then
+    print("❌ [cc-dashboard] plan: couldn't start cc-pm.sh")
+    settle(nil, true)
+  end
+end
+
 function FX.refreshSchedLocks(list, force)
   local st, cfg = FX._schedLock, loadConfig()
   if core.config(cfg, "schedLock.enabled", true) == false then
@@ -12842,6 +12903,23 @@ local function handleBridgeMsg(msg)
     local doc = core.parseUserStories(content)
     reply({ blocks = doc.blocks, areas = doc.areas, hash = core.cheapHash(content),
             path = "spec/product/user-stories.md", branchOnly = branchOnly })
+    return
+  end
+  if a == "detail-plan" then
+    -- Plan view (2026-12-05): each story's stage and checks for the selected session's project,
+    -- from cc-pm.sh in a background task (FX.planRefresh). text = "changed" after a stories save:
+    -- the cached answer no longer describes the file. A nil answer means no status, and the tab
+    -- then shows the stories as before.
+    local key = tostring(payload.v or "")
+    local it = byKey[key]
+    local function reply(plan)
+      pcall(function() wv:evaluateJavaScript("window.ccStoriesPlan("
+        .. jsString(key) .. ", " .. (plan and hs.json.encode(plan) or "null") .. ")") end)
+    end
+    local root = it and FX.planRootOf(it) or nil
+    if not root then reply(nil); return end
+    if tostring(payload.text or "") == "changed" then FX.planMarkStale(root) end
+    FX.planRefresh(root, reply)
     return
   end
   if a == "stories-save" then
@@ -14676,6 +14754,33 @@ local HTML = [[
   #d-stories .us-path { color:var(--muted); font-size:11px; flex:1; word-break:break-all; }
   #d-stories .us-dirty { color:var(--warn); font-size:11px; }
   #d-stories .us-branch { color:var(--warn); font-size:11px; }
+  /* Plan view (2026-12-05): a story's id, stage and checks */
+  #d-stories .us-id { flex:none; font-family:ui-monospace,Menlo,monospace; font-size:10px; color:var(--muted);
+    border:1px solid var(--border); border-radius:4px; padding:0 4px; margin-right:6px; }
+  #d-stories .pl-sum { font-size:12px; color:var(--text-2); margin:0 0 4px; }
+  #d-stories .pl-note { font-size:11px; color:var(--muted); margin:0 0 2px; }
+  #d-stories .pl-roll { font-weight:400; font-size:10px; color:var(--muted); margin-left:6px; }
+  #d-stories .pl-chip { flex:none; font-size:10px; border-radius:8px; padding:1px 7px; margin-left:6px; white-space:nowrap;
+    border:1px solid var(--border); color:var(--muted); -webkit-user-select:none; user-select:none; }
+  #d-stories .pl-chip.pl-toggle { cursor:pointer; }
+  #d-stories .pl-chip.pl-planned { color:var(--text-2); }
+  #d-stories .pl-chip.pl-progress { color:var(--accent-text); border-color:var(--accent-text); }
+  #d-stories .pl-chip.pl-toverify { color:var(--warn); border-color:var(--warn); }
+  #d-stories .pl-chip.pl-verified { color:var(--ok); border-color:var(--ok); }
+  #d-stories .pl-count { flex:none; font-size:10px; color:var(--muted); margin-left:6px; white-space:nowrap; }
+  #d-stories .us-row.pl-dim .us-txt { color:var(--muted); }
+  #d-stories .us-row { flex-wrap:wrap; }
+  #d-stories .pl-meta { flex-basis:100%; display:flex; align-items:center; gap:6px; }
+  #d-stories .pl-meta .pl-chip, #d-stories .pl-meta .pl-count { margin-left:0; }
+  #d-stories .pl-checks { margin:0 0 6px 14px; padding-left:8px; border-left:2px solid var(--border); }
+  #d-stories .pl-check { display:flex; gap:8px; font-size:11px; line-height:1.45; color:var(--text-2); }
+  #d-stories .pl-check.pl-you { color:var(--ok); }
+  #d-stories .pl-check.pl-open, #d-stories .pl-check.pl-none { color:var(--muted); }
+  #d-stories .pl-badge { flex:none; min-width:74px; white-space:nowrap; }
+  #d-stories .pl-ctext { overflow-wrap:anywhere; }
+  #d-stories .pl-flow { display:flex; flex-wrap:wrap; align-items:center; padding:3px 0; font-size:12px; }
+  #d-stories .pl-flow .us-txt { flex:1; }
+  #d-stories .pl-fstories { flex-basis:100%; font-size:10px; color:var(--muted); margin:1px 0 0 2px; }
   #d-stories .us-save { background:var(--surface); color:var(--accent-text); border:1px solid var(--accent);
                         border-radius:7px; padding:3px 12px; font-size:12px; cursor:pointer; flex:0 0 auto; }
   #d-stories .us-save[disabled] { color:var(--dim); border-color:var(--border); cursor:default; }
@@ -17458,6 +17563,124 @@ local HTML = [[
       if(s.replace(/\s+/g, "") === "") return false;
       return s.indexOf("as a") >= 0 && (s.indexOf("i want") >= 0 || s.indexOf("i'd like") >= 0) && s.indexOf("so that") >= 0;
     }
+    // ---- Plan view (2026-12-05): each story's stage and checks, from cc-pm.sh ----
+    // Adam has no project manager, and this tab only ever listed stories. A story now leads with
+    // an id; its acceptance checks are the TODO.md lines that lead with that id; cc-pm.sh derives
+    // its stage from them and from his own My List marks (FX.planRefresh -> core.parsePlanStatus
+    // -> ccStoriesPlan). The panel never computes a stage: it owns the id it reads off a story's
+    // text, the labels below and the markup. Nothing here is typed into the panel.
+    var PLAN = { key:null, data:null, open:{} };
+    var PLAN_STAGE = { scoped:"Scoped", planned:"Planned", progress:"In progress", toverify:"To verify", verified:"Verified", baseline:"Shipped before plan" };
+    var PLAN_SUB = { live:"needs live run", run:"by run" };
+    function planArr(x){
+      return Array.isArray(x) ? x : [];
+    }
+    // The id a story's text leads with ("US-012: As a ..." -> "US-012"), or "". The JS twin of
+    // core.planLeadIds' first id; tests/fixtures/plan-lines.tsv holds every reader to one grammar.
+    function storyLeadId(text){
+      var m = /^([A-Z][A-Z0-9]{0,9}-[0-9]{1,6})(?:[ \t]*,[ \t]*[A-Z][A-Z0-9]{0,9}-[0-9]{1,6})*:(?:[ \t]|$)/.exec(String(text == null ? "" : text));
+      return m ? m[1] : "";
+    }
+    // A story's text without the id it leads with (the id is drawn as its own chip).
+    function storyBody(text){
+      var s = String(text == null ? "" : text);
+      if(!storyLeadId(s)) return s;
+      return s.slice(s.indexOf(":") + 1).replace(/^[ \t]+/, "");
+    }
+    // The stage chip. Label and class come from PLAN_STAGE only, so a stage the panel has no
+    // word for draws nothing. `toggle` makes it the handle that opens the story's checks.
+    function planChipHtml(o, toggle){
+      var st = o ? o.stage : null;
+      if(typeof st !== "string" || !PLAN_STAGE.hasOwnProperty(st)) return "";
+      var words = PLAN_STAGE[st];
+      if(typeof o.sub === "string" && PLAN_SUB.hasOwnProperty(o.sub)) words += " · " + PLAN_SUB[o.sub];
+      if(o.stalled === true) words += " · stalled";
+      return '<span class="pl-chip pl-' + st + (toggle ? " pl-toggle" : "") + '"'
+        + (toggle ? ' data-plan="' + esc(o.id) + '" title="Show or hide its checks"' : '') + '>' + esc(words) + '</span>';
+    }
+    // "2/3 ticked · 1 ✔": checks ticked in TODO.md, and how many of them you checked off yourself.
+    function planCountText(o){
+      var rows = planArr(o ? o.rows : null), ticked = 0, yours = 0;
+      for(var i = 0; i < rows.length; i++){
+        var r = rows[i] || {};
+        if(r.box === "x" || r.box === "~") ticked++;
+        if(r.mark === "you") yours++;
+      }
+      if(!rows.length) return "";
+      return ticked + "/" + rows.length + " ticked · " + yours + " ✔";
+    }
+    // One check's badge: your own mark first, then what the file says.
+    function planCheckBadge(r){
+      r = r || {};
+      if(r.mark === "you") return "✔ you";
+      if(r.mark === "run") return "✓ by run";
+      if(r.mark === "gone") return "cleared from My List";
+      if(r.box === "~") return "▶ live run";
+      if(r.box === "x") return "✓ auto";
+      return "☐ open";
+    }
+    // A story's (or journey's) checks, read-only: they are checked off in My List, not here.
+    function planChecksHtml(o){
+      var rows = planArr(o ? o.rows : null), html = '<div class="pl-checks">';
+      if(!rows.length){
+        html += '<div class="pl-check pl-none">No checks yet. Its checks are the TODO.md lines that lead with ' + esc(o ? o.id : "") + ':</div>';
+      }
+      for(var i = 0; i < rows.length; i++){
+        var r = rows[i] || {};
+        var cls = r.mark === "you" ? "you" : ((r.box === "x" || r.box === "~") ? "ticked" : "open");
+        html += '<div class="pl-check pl-' + cls + '"><span class="pl-badge">' + esc(planCheckBadge(r)) + '</span>'
+          + '<span class="pl-ctext">' + esc(r.text) + '</span></div>';
+      }
+      return html + '</div>';
+    }
+    // The line under the header: stories by stage, empty stages left out.
+    function planSummaryText(d){
+      if(!d || d.plan !== "ok") return "";
+      var c = d.counts || {}, parts = [(c.stories || 0) + " stories"];
+      var add = function(n, word){ if(n > 0) parts.push(n + " " + word); };
+      add(c.verified, "verified"); add(c.toverify, "to verify"); add(c.progress, "in progress");
+      add(c.planned, "planned"); add(c.scoped, "scoped"); add(c.baseline, "shipped before the plan");
+      add(c.stalled, "stalled");
+      return parts.join(" · ");
+    }
+    // What needs saying under the summary: what waits on you, then what has drifted.
+    function planNotes(d){
+      var out = [];
+      if(!d) return out;
+      var noId = planArr(d.noId).length;
+      if(d.plan === "no-ids"){
+        out.push("These " + noId + " stories carry no ids yet, so there are no stages to show. In a session here, run /pm init to adopt them.");
+        return out;
+      }
+      if(d.plan !== "ok") return out;
+      var c = d.counts || {};
+      if(d.mylist === "ok"){
+        if(c.toClick > 0) out.push(c.toClick + " of " + (c.checks || 0) + " checks wait on your click in My List");
+      } else if(d.mylist === "not-enrolled"){
+        out.push("My List hasn't imported this project's TODO.md, so nothing can read Verified.");
+      } else {
+        out.push("My List's store couldn't be read, so nothing can read Verified.");
+      }
+      var seen = {}, ids = [];
+      planArr(d.orphans).forEach(function(o){ var id = o ? o.id : ""; if(id && !seen.hasOwnProperty(id)){ seen[id] = true; ids.push(id); } });
+      if(ids.length) out.push("Checks name an id no story declares: " + ids.join(", "));
+      var dupes = planArr(d.dupes);
+      if(dupes.length) out.push("Declared by more than one story: " + dupes.join(", "));
+      if(noId) out.push(noId + (noId === 1 ? " story has no id" : " stories have no id"));
+      var un = planArr(d.unlinked).length;
+      if(un) out.push(un + (un === 1 ? " open TODO item serves no story" : " open TODO items serve no story"));
+      planArr(d.onBranch).forEach(function(b){ if(b && b.count > 0) out.push(b.count + " checks wait on branch " + b.branch); });
+      return out;
+    }
+    // cc-pm.sh's answer for the selected session's project (nil = none yet, or it couldn't run).
+    // Never repaints over a story being edited: the repaint would rebuild the textarea.
+    window.ccStoriesPlan = function(key, plan){
+      if(key !== selectedKey) return;
+      if(PLAN.key !== key) PLAN.open = {};
+      PLAN.key = key; PLAN.data = plan || null;
+      if(STORIES.editing) return;
+      renderStories();
+    };
     window.ccStories = function(key, data){
       if(key !== selectedKey) return;                          // stale guard
       STORIES = { key:key, data:data || {}, blocks:(data && data.blocks) || null,
@@ -17470,6 +17693,7 @@ local HTML = [[
         STORIES.blocks = res.blocks || STORIES.blocks;
         STORIES.hash = res.hash || STORIES.hash;
         STORIES.dirty = false; STORIES.editing = null; STORIES.flash = "Saved ✓";
+        send("detail-plan", selectedKey, "changed");   // the stories file changed: ask again, not from cache
       } else {
         var er = (res && res.error) || "unknown";
         var hint = er === "changed" ? " — file changed on disk; switch tabs to reload"
@@ -17539,6 +17763,13 @@ local HTML = [[
         + (STORIES.dirty ? ' <span class="us-dirty">● unsaved</span>' : '') + '</span>'
         + '<button class="us-save"' + (STORIES.dirty ? '' : ' disabled') + ' onclick="storiesSave()">Save</button></div>';
       if(STORIES.flash){ html += '<div class="us-flash">' + esc(STORIES.flash) + '</div>'; }
+      // 2026-12-05: the plan (cc-pm.sh's answer for this project), when there is one
+      var plan = (PLAN.key === selectedKey) ? PLAN.data : null, byId = {};
+      if(plan && plan.plan === "ok"){ planArr(plan.stories).forEach(function(ps){ if(ps && ps.id) byId[ps.id] = ps; }); }
+      var planFor = function(id){ return (id && byId.hasOwnProperty(id)) ? byId[id] : null; };
+      var sum = planSummaryText(plan);
+      if(sum){ html += '<div class="pl-sum">' + esc(sum) + '</div>'; }
+      planNotes(plan).forEach(function(note){ html += '<div class="pl-note">' + esc(note) + '</div>'; });
       // group story blocks by area (first-seen order), then surface empty declared areas
       var groups = [], byArea = {}, b = STORIES.blocks || [];
       for(var i=0;i<b.length;i++){
@@ -17552,19 +17783,49 @@ local HTML = [[
       areas.forEach(function(a){ if(byArea[a] === undefined){ byArea[a] = groups.length; groups.push({ area:a, items:[] }); } });
       if(!groups.length){ groups.push({ area:"", items:[] }); }
       groups.forEach(function(g){
-        html += '<div class="us-grp">' + (g.area ? esc(g.area) : "General") + '</div>';
+        // an area's roll-up: its tracked stories (the baseline isn't work), and how many are verified
+        var tot = 0, ver = 0;
+        g.items.forEach(function(blk){
+          var gp = planFor(storyLeadId(blk.text));
+          if(gp && gp.stage && gp.stage !== "baseline"){ tot++; if(gp.stage === "verified") ver++; }
+        });
+        html += '<div class="us-grp">' + (g.area ? esc(g.area) : "General")
+          + (tot ? ' <span class="pl-roll">' + ver + '/' + tot + ' verified</span>' : '') + '</div>';
         g.items.forEach(function(blk){
           if(STORIES.editing === blk.id){
             html += '<div class="us-row editing"><textarea class="us-edit" data-sid="' + esc(blk.id) + '">' + esc(blk.text || "") + '</textarea></div>';
           } else {
             var warn = !storyWellFormed(blk.text) ? ' <span class="us-warn" title="Convention: As a &lt;role&gt;, I want &lt;capability&gt;, so that &lt;benefit&gt; — the &quot;so that&quot; is required">⚠</span>' : '';
-            html += '<div class="us-row" data-sid="' + esc(blk.id) + '" title="Double-click to edit">'
-              + '<span class="us-txt">' + esc(blk.text || "") + '</span>' + warn
-              + '<button class="us-del" data-del="' + esc(blk.id) + '" title="Delete">✕</button></div>';
+            // the id is its own chip (the text is edited whole, id included); the stage chip opens the checks
+            var lead = storyLeadId(blk.text), ps = planFor(lead);
+            html += '<div class="us-row' + (ps && ps.stage === "baseline" ? " pl-dim" : "") + '" data-sid="' + esc(blk.id) + '" title="Double-click to edit">'
+              + (lead ? '<span class="us-id">' + esc(lead) + '</span>' : '')
+              + '<span class="us-txt">' + esc(lead ? storyBody(blk.text) : (blk.text || "")) + '</span>' + warn
+              + '<button class="us-del" data-del="' + esc(blk.id) + '" title="Delete">✕</button>'
+              // its own line under the text: the panel is narrow, and a chip beside the text squeezed it
+              + (ps ? '<div class="pl-meta">' + planChipHtml(ps, true) + '<span class="pl-count">' + esc(planCountText(ps)) + '</span></div>' : '')
+              + '</div>';
+            if(ps && PLAN.open.hasOwnProperty(lead)){ html += planChecksHtml(ps); }
           }
         });
         html += '<button class="us-add" data-area="' + esc(g.area) + '">+ Add story</button>';
       });
+      // Journeys (spec/product/flows.md): end-to-end paths across stories, each with its own checks
+      var flows = (plan && plan.plan === "ok") ? planArr(plan.flows) : [];
+      if(flows.length){
+        html += '<div class="us-grp">Journeys</div>';
+        flows.forEach(function(f){
+          if(!f || !f.id) return;
+          var crossed = planArr(f.stories).map(function(id){
+            var fp = planFor(id), st = fp ? fp.stage : null;
+            return esc(id) + " " + esc((st && PLAN_STAGE.hasOwnProperty(st)) ? PLAN_STAGE[st] : "unknown");
+          }).join(", ");
+          html += '<div class="pl-flow"><span class="us-id">' + esc(f.id) + '</span><span class="us-txt">' + esc(f.title) + '</span>'
+            + planChipHtml(f, true) + '<span class="pl-count">' + esc(planCountText(f)) + '</span>'
+            + (crossed ? '<div class="pl-fstories">' + crossed + '</div>' : '') + '</div>';
+          if(PLAN.open.hasOwnProperty(f.id)){ html += planChecksHtml(f); }
+        });
+      }
       box.innerHTML = html;
       if(STORIES.editing){
         var ta = box.querySelector(".us-edit");
@@ -17583,6 +17844,7 @@ local HTML = [[
     document.addEventListener("dblclick", function(e){
       var t = e.target; if(!t || !t.closest) return;
       if(t.classList && t.classList.contains("us-del")) return;
+      if(t.closest(".pl-chip")) return;   // 2026-12-05: the stage chip opens the checks; it never starts an edit
       var row = t.closest(".us-row"); if(!row || row.classList.contains("editing")) return;
       var panel = document.getElementById("d-stories"); if(!panel || !panel.contains(row)) return;
       var sid = row.getAttribute("data-sid"); if(!sid) return;
@@ -17595,6 +17857,16 @@ local HTML = [[
         if(did && document.getElementById("d-stories") && document.getElementById("d-stories").contains(del)){ storiesDelete(did); return; } }
       var add = (t.classList && t.classList.contains("us-add")) ? t : (t.closest ? t.closest(".us-add") : null);
       if(add && add.getAttribute){ storiesAdd(add.getAttribute("data-area") || ""); return; }
+      // 2026-12-05: a stage chip shows or hides that story's (or journey's) checks
+      var tg = t.closest ? t.closest(".pl-toggle") : null, sp = document.getElementById("d-stories");
+      if(tg && sp && sp.contains(tg)){
+        var pid = tg.getAttribute("data-plan");
+        if(pid){
+          if(PLAN.open.hasOwnProperty(pid)) delete PLAN.open[pid]; else PLAN.open[pid] = true;
+          if(!STORIES.editing) renderStories();
+        }
+        return;
+      }
     });
     // ---- Compare tab (2026-10-27; it replaced Requirements): a weekly GitHub leaderboard ----
     // Shepherd checks GitHub in the background (FX.compareStart) and pushes the board
@@ -18660,6 +18932,9 @@ local HTML = [[
           STORIES = { key: selectedKey, data: null, blocks: null, hash: null, dirty: false, editing: null, flash: null };
           send("detail-stories", selectedKey);          // ccStories repaints
         }
+        // 2026-12-05: the plan's stages ride separately (cc-pm.sh in a background task; cached
+        // for seconds, so asking on every activation is cheap) -- ccStoriesPlan repaints
+        send("detail-plan", selectedKey);
         renderStories();
       } else if(detailTab === "compare"){
         // the same board on every card: each activation asks for it (Shepherd starts a check when
