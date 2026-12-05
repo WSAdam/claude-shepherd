@@ -8,7 +8,7 @@
      "rows":[{"box":"x","mark":"you","live":false}]}
   ],
   "flows": [],
-  "counts": {"stories":2,"scoped":0,"planned":0,"progress":0,"toverify":0,"verified":2,
+  "counts": {"stories":2,"baseline":0,"scoped":0,"planned":0,"progress":0,"toverify":0,"verified":2,
              "stalled":0,"flows":0,"checks":2,"toClick":0},
   "noId": 0,
   "unlinked": ["US-001: A prefix this plan doesn't use (misc)"],

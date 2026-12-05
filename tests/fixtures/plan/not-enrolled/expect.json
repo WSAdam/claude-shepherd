@@ -8,7 +8,7 @@
      "rows":[{"box":" ","mark":"none","live":false}]}
   ],
   "flows": [],
-  "counts": {"stories":2,"scoped":0,"planned":1,"progress":0,"toverify":1,"verified":0,
+  "counts": {"stories":2,"baseline":0,"scoped":0,"planned":1,"progress":0,"toverify":1,"verified":0,
              "stalled":0,"flows":0,"checks":3,"toClick":2},
   "noId": 0,
   "unlinked": [],

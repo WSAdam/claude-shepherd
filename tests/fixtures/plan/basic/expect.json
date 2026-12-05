@@ -24,7 +24,7 @@
     {"id":"F-02","title":"Owner refunds","stage":"scoped","sub":null,
      "stories":["US-007","US-050"],"unknown":["US-050"]}
   ],
-  "counts": {"stories":8,"scoped":1,"planned":1,"progress":1,"toverify":4,"verified":1,
+  "counts": {"stories":8,"baseline":0,"scoped":1,"planned":1,"progress":1,"toverify":4,"verified":1,
              "stalled":1,"flows":2,"checks":12,"toClick":7},
   "noId": 1,
   "unlinked": ["Fix the flaky date test (tests)","REQ-7: An id whose prefix the plan doesn't use (misc)"],

@@ -22,6 +22,9 @@
 #   toverify  every check ticked or marked, but not every one by Adam's own click
 #             (sub: "live" a [~] check waits on a live run; "run" a Run selected run marked one)
 #   verified  every check carries Adam's own mark (done, and not set by a run)
+#   baseline  no checks, and the stories file says it shipped before the plan was adopted
+#             (<!-- plan-baseline: US-001..US-140 -->): an adopted project's shipped stories
+#             don't read "scoped", which means not started
 # A journey is staged the same way from its own F- lines. A check row's `mark` is you | run | none
 # | gone (My List once held the line and Adam cleared it: nobody can say he verified it).
 # `stalled` = a story in progress whose checks haven't moved in plan.stalledDays (default 7).
@@ -94,6 +97,18 @@ def parse_stories:
   | map(. + {id: (.text | leadids | .[0] // null)})
   | map(.body = (if .id then (.text | sub(LEADRE; "") | trim) else .text end));
 
+# The stories that shipped BEFORE the plan was adopted, from `<!-- plan-baseline: US-001..US-140,
+# US-150 -->` comments in the stories file: a set of canonical ids. Such a story with no checks
+# reads "baseline", not "scoped" (which means not started). A range stays inside one prefix.
+def baseline_set:
+  [flines[] | capture("<!--[ \\t]*plan-baseline:(?<b>.*?)-->") | .b | split(",")[] | trim | select(. != "")
+   | (capture("^(?<a>" + IDRE + ")[ \\t]*\\.\\.[ \\t]*(?<z>" + IDRE + ")$") // null) as $r
+   | if $r then
+       (if ($r.a | pfx) == ($r.z | pfx) and (($r.z | idnum) - ($r.a | idnum)) < 20000
+        then range($r.a | idnum; ($r.z | idnum) + 1) as $n | ($r.a | pfx) + "-" + ($n | tostring) else empty end)
+     elif test("^" + IDRE + "$") then canon else empty end]
+  | map({key: ., value: true}) | from_entries;
+
 def parse_flows:
   reduce flines[] as $l ({fence: false, cur: null, out: []};
     if ($l | test("^[ \\t]*(?:```|~~~)")) then .fence = (.fence | not)
@@ -162,6 +177,7 @@ def stage_of:
 | (if $planfile != "yes" then "none" elif ($U.uniq | length) == 0 then "no-ids" else "ok" end) as $plan
 | (if $plan == "ok" then ($flowsraw | parse_flows) else [] end) as $flows0
 | $U.seen as $D
+| (if $plan == "ok" then ($storiesraw | baseline_set) else {} end) as $B
 | ($flows0 | map({key: (.id | canon), value: true}) | from_entries) as $FD
 | ([$U.uniq[].id, $flows0[].id] | map(pfx) | unique) as $P
 | (if $plan == "ok" then ($todoraw | parse_todo) else [] end) as $rows0
@@ -185,7 +201,7 @@ def stage_of:
 | ($U.uniq | map(. as $s
     | ($s.id | canon) as $c
     | [$rows[] | select(.ids | any(. == $c))] as $r
-    | ($r | stage_of) as $st
+    | ($r | stage_of | if .stage == "scoped" and $B[$c] == true then .stage = "baseline" else . end) as $st
     | ([$r[].last | numbers] | max) as $last
     | {id: $s.id, area: $s.area, text: $s.body, stage: $st.stage, sub: $st.sub, last: $last,
        stalled: ($st.stage == "progress" and $last != null and ($now - $last) >= ($stalledDays * 86400)),
@@ -203,6 +219,7 @@ def stage_of:
    stories: $stories, flows: $flows,
    counts: {
      stories: ($stories | length),
+     baseline: ([$stories[] | select(.stage == "baseline")] | length),
      scoped: ([$stories[] | select(.stage == "scoped")] | length),
      planned: ([$stories[] | select(.stage == "planned")] | length),
      progress: ([$stories[] | select(.stage == "progress")] | length),
@@ -228,7 +245,7 @@ def stage_of:
 # ---- the words version, from the record above -----------------------------------------------
 PM_WORDS='
 def stagename: {scoped: "Scoped", planned: "Planned", progress: "In progress", toverify: "To verify",
-                verified: "Verified"}[.] // .;
+                verified: "Verified", baseline: "Shipped before plan"}[.] // .;
 def subname: if . == "live" then " · needs live run" elif . == "run" then " · by run" else "" end;
 def cut($n): if length > $n then .[0:$n - 1] + "…" else . end;
 def pad($n): if length >= $n then . else . + (" " * ($n - length)) end;
@@ -241,6 +258,7 @@ else
   | ([.stories[] | {key: .id, value: .stage}] | from_entries) as $stageOf
   | ["Plan: \(.root)",
      "\(.counts.stories) stories · \(.counts.verified) verified · \(.counts.toverify) to verify · \(.counts.progress) in progress · \(.counts.planned) planned · \(.counts.scoped) scoped"
+       + (if .counts.baseline > 0 then " · \(.counts.baseline) shipped before the plan" else "" end)
        + (if .counts.stalled > 0 then " · \(.counts.stalled) stalled" else "" end),
      (if .mylist == "ok" then "My List: \(.counts.toClick) of \(.counts.checks) checks wait on your click"
       elif .mylist == "not-enrolled" then "My List: this project is not in My List, so nothing can read Verified (import its TODO.md there)"

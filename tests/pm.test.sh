@@ -61,7 +61,7 @@ out="$(env -u CLAUDE_CODE_SESSION_ID bash "$P" status --root "$TMP/no-such-folde
 assert_eq "a --root that isn't a folder: refused" "2" "$rc"
 
 # ---- the golden cases: every stage, from the file's boxes and Adam's own marks ----
-for c in basic not-enrolled no-ids none legacy-prefix; do
+for c in basic not-enrolled no-ids none legacy-prefix baseline; do
   stage "$c"
   got="$(pm status --json --root "$R")"; rc=$?
   assert_eq "$c: status --json exits 0" "0" "$rc"
@@ -118,6 +118,19 @@ assert_eq "...and names a story it lists that no one declared" "US-050" \
   "$(printf '%s' "$J" | jq -r '.flows[] | select(.id == "F-02") | .unknown | join(",")')"
 assert_eq "open work before the plan's first check isn't counted as unlinked" "0" \
   "$(printf '%s' "$J" | jq -r '[.unlinked[] | select(startswith("Old chore"))] | length')"
+
+# ---- adopting a project that already shipped: a baseline, not 195 stories reading "Scoped" ----
+# 2026-12-05: Shepherd's own stories were reverse-engineered from the shipped app. With no checks,
+# every one of them read Scoped -- "not started" -- the day the plan was adopted.
+stage baseline
+J="$(pm status --json --root "$R")"
+assert_eq "a story the plan-baseline comment names, with no checks, reads as shipped before the plan" "baseline/-" "$(st US-001)"
+assert_eq "...every id inside a range" "baseline/-" "$(st US-002)"
+assert_eq "...and a single id in the list" "baseline/-" "$(st US-005)"
+assert_eq "a baseline story that gets checks is staged by them, like any other" "progress/-" "$(st US-003)"
+assert_eq "a story the baseline doesn't name is Scoped" "scoped/-" "$(st US-004)"
+case "$(pm status --root "$R")" in *"3 shipped before the plan"*) r=yes ;; *) r=no ;; esac
+assert_eq "the words version counts them apart" "yes" "$r"
 
 # ---- read-only: the panel is the stores' only writer ----
 stage basic

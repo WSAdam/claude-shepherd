@@ -1,0 +1,18 @@
+{
+  "plan": "ok",
+  "mylist": "no-store",
+  "stories": [
+    {"id":"US-001","area":"Things","stage":"baseline","sub":null,"stalled":false,"rows":[]},
+    {"id":"US-002","area":"Things","stage":"baseline","sub":null,"stalled":false,"rows":[]},
+    {"id":"US-003","area":"Things","stage":"progress","sub":null,"stalled":false,
+     "rows":[{"box":"x","mark":"none","live":false},{"box":" ","mark":"none","live":false}]},
+    {"id":"US-004","area":"Things","stage":"scoped","sub":null,"stalled":false,"rows":[]},
+    {"id":"US-005","area":"Things","stage":"baseline","sub":null,"stalled":false,"rows":[]}
+  ],
+  "flows": [],
+  "counts": {"stories":5,"baseline":3,"scoped":1,"planned":0,"progress":1,"toverify":0,"verified":0,
+             "stalled":0,"flows":0,"checks":2,"toClick":1},
+  "noId": 0,
+  "unlinked": [],
+  "orphans": []
+}

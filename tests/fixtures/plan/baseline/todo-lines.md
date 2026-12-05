@@ -1,0 +1,2 @@
+- [x] US-003: Renaming a thing to an empty name is refused (things)
+- [ ] US-003: Renaming keeps the thing's place in the list (things)

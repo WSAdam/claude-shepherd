@@ -23,3 +23,6 @@ cc-worktree-guard.sh  claude hook
 cc-scrub.js           claude
 cc-core.lua           claude hs
 claude-dashboard.lua  hs
+skills/pm/SKILL.md                 skill
+skills/pm/references/interview.md  skill
+skills/pm/references/formats.md    skill

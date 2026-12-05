@@ -1075,7 +1075,7 @@ theirs="$(cksum < "$FC/skills/demo/SKILL.md")"
 CC_INSTALL_CLAUDE_DIR="$FC" CC_INSTALL_HS_DIR="$TMP/foreign-hs" CC_INSTALL_NO_APP=1 bash "$NS/install.sh" >"$TMP/foreign.out" 2>&1
 assert_eq "a same-named skill that isn't Shepherd's: the install still completes" "0" "$?"
 assert_eq "...their SKILL.md is left byte for byte" "$theirs" "$(cksum < "$FC/skills/demo/SKILL.md")"
-assert_eq "...and gains no file of ours" "skills/demo/SKILL.md" "$(skills_in "$FC")"
+assert_eq "...and gains no file of ours" "skills/demo/SKILL.md" "$(cd "$FC" && find skills/demo -type f | LC_ALL=C sort)"
 assert_eq "...and the install says it left that skill alone" "1" "$(grep -c "isn't Shepherd's" "$TMP/foreign.out")"
 exists "...while everything else is installed" "$FC/cc-lib.sh"
 make -C "$NS" --no-print-directory install CLAUDE_DIR="$FC" HS_DIR="$TMP/foreign-hs" NO_TAB_BRIDGE=1 >/dev/null 2>&1

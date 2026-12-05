@@ -41,6 +41,11 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
 - [cc-pm.sh](../cc-pm.sh) says where a project's plan stands: each user story's stage, from the
   `TODO.md` lines that lead with its id and from the checks you have checked off in My List. It is
   read-only, and it is the one place that rule lives.
+- [skills/pm/SKILL.md](../skills/pm/SKILL.md) is the `/pm` skill, the project manager a session
+  runs: it scopes a project, writes its stories and journeys, and reports from `cc-pm.sh`. Its
+  references are [skills/pm/references/interview.md](../skills/pm/references/interview.md) (the
+  init interview) and [skills/pm/references/formats.md](../skills/pm/references/formats.md) (the
+  plan's file formats). The installers copy them to `~/.claude/skills/pm/`.
 - [cc-commits.sh](../cc-commits.sh) counts commits for the footer, and
   [cc-scrub.js](../cc-scrub.js) scrubs a transcript window for a captured scenario.
 - [cc-lib.sh](../cc-lib.sh) holds the helpers the hooks share, the three Stop guards among them.
