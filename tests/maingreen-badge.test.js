@@ -44,6 +44,7 @@ const lib = new Function(
   "function leaseBadge(){ return ''; } function ticketBadge(){ return ''; } function coachBadge(){ return ''; }\n" +
   "function schedLockBadge(){ return ''; }\n" +
   "function rcOffBadge(){ return ''; }\n" +     // 2026-10-22: the Remote Control chip joined the row
+  "function planBadge(){ return ''; }\n" +      // 2026-12-05: the plan chip joined the row
   escSrc + "\n" + badgeSrc + "\n" + badgesSrc +
   "\nreturn { mainRedBadge, badgesHtml };")();
 
