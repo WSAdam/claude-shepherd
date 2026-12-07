@@ -5999,6 +5999,17 @@ function FX.mergeGateLaunch(slot, gkey, g)
         g.state = core.mergeGateOutcome(g.code, g.output)
         if g.state == "couldntRun" then g.why = g.refuse or "the suite refused to start" end
       end
+      -- 2026-12-07 (mining round 5): a green run says how many tests its output shows, read ONCE
+      -- here (the log can be ~600KB; the review reads the stamp every tick). Report only.
+      g.testsSeen = nil
+      if g.state == "passed" then
+        local okT, seen = pcall(core.gateTestsSeen, g.output)
+        g.testsSeen = okT and seen or nil
+        if okT and seen and seen.seen ~= "counted" then
+          print("[cc-dashboard] ⚠️ merge gate (" .. tostring(where) .. ") " .. tostring(gate.command) .. " passed, but "
+            .. (seen.seen == "none" and "no tests seen" or "couldn't tell how many tests ran"))
+        end
+      end
       -- A green run's log is noise; anything else keeps its log so the card can name it.
       if g.state == "passed" then pcall(os.remove, outFile) else g.logPath = outFile end
       g.doneAt = FX.now()
@@ -7239,6 +7250,11 @@ function FX.checkerStart(key, target, id, trigger, attempts, cfg)
     FX.checkerSave(rec)
     return rec
   end
+  -- 2026-12-07 (mining round 5): the plan's story checks this branch adds or ticks go in the prompt
+  -- (with their stories) and on the record (shown at once, answered when the model is) -- report only
+  local stories = FX.checkerStoryInput(target)
+  target.stories = stories
+  rec.stories = stories and core.checkerStoryReport(stories, nil) or nil
   FX.checkerSave(rec)
   local timeout = tonumber(core.config(cfg, "verify.timeoutSeconds", core.CHECKER_TIMEOUT)) or core.CHECKER_TIMEOUT
   FX.runHeadless({ id = "checker|" .. key, lane = target.commonDir, dir = target.dir,
@@ -7249,8 +7265,26 @@ function FX.checkerStart(key, target, id, trigger, attempts, cfg)
     end,
     onDone = function(_, res) FX.checkerFinish(key, rec, res, target.commonDir) end })
   print("[cc-dashboard] 🔍 checker queued for " .. tostring(target.branch or key) .. " (" .. tostring(id) .. ", try "
-    .. tostring(rec.attempts) .. ", " .. #rf.flags .. " red flag(s))")
+    .. tostring(rec.attempts) .. ", " .. #rf.flags .. " red flag(s)"
+    .. (stories and (", " .. #stories.checks .. " story check(s)") or "") .. ")")
   return rec
+end
+
+-- 2026-12-07 (mining round 5): the story checks a reviewed branch adds or ticks
+-- (core.checkerStoryChecks): the checkout's TODO.md against the main checkout's, and the stories
+-- from the branch's own copy of the stories file, else main's. Plain file reads, no process; a
+-- checkout with no main checkout (a bare repo's worktree) or no TODO.md of its own has none.
+function FX.checkerStoryInput(target)
+  if type(target) ~= "table" or type(target.dir) ~= "string" or target.dir == "" then return nil end
+  local main = core.repoMainRoot(target.commonDir)
+  if not main then return nil end
+  local wtTodo = FX.readFile(target.dir .. "/TODO.md")
+  if not wtTodo or wtTodo == "" then return nil end
+  local storiesText = FX.readFile(target.dir .. core.PLAN_STORIES_REL) or FX.readFile(main .. core.PLAN_STORIES_REL)
+  if not storiesText then return nil end
+  local ok, sc = pcall(core.checkerStoryChecks, wtTodo, FX.readFile(main .. "/TODO.md"), storiesText)
+  if not ok then print("[cc-dashboard] ❌ checker story checks: " .. tostring(sc)); return nil end
+  return sc
 end
 
 function FX.checkerFinish(key, rec, res, commonDir)
@@ -7262,6 +7296,8 @@ function FX.checkerFinish(key, rec, res, commonDir)
   rec.state, rec.doneAt = "done", FX.now()
   rec.verdict, rec.summary, rec.findings, rec.why = p.verdict, p.summary, p.findings, p.why
   rec.costUsd, rec.turns = p.costUsd, p.turns
+  -- 2026-12-07: each story check gets the model's answer for its number (none when it couldn't run)
+  if rec.stories then rec.stories = core.checkerStoryReport(rec.stories, p.checks) end
   -- 2026-09-30: a run with no verdict keeps claude's exit code and the end of what it printed (the
   -- scratch files are gone by now), and its log line says them -- "gave no answer" alone couldn't
   -- be diagnosed afterwards.
@@ -14499,6 +14535,7 @@ local HTML = [[
   #d-merge .dm-gate.g-failed { color:var(--danger); }
   #d-merge .dm-gate.g-timedOut { color:var(--warn); }
   #d-merge .dm-gate.g-passed { color:var(--ok); }
+  #d-merge .dm-gate.g-passed.g-notests { color:var(--warn); }
   /* the claim check (2026-09-18) is a hint: muted, warn at most -- never the gate's red */
   #d-merge .dm-claims { margin-top:4px; white-space:pre-wrap; font-size:11px; opacity:.8; }
   #d-merge .dm-claims.c-flagged { color:var(--warn); opacity:1; }
@@ -20276,12 +20313,42 @@ local HTML = [[
         lines.push("• " + (f.file || "?") + (f.line ? ":" + f.line : "") + " — " + (f.issue || "")
           + (f.severity ? " (" + f.severity + ")" : ""));
       }
+      // 2026-12-07 (mining round 5): the plan's story checks this branch adds or ticks, each with the
+      // checker's word on it (core.checkerStoryReport). A report: it never moves the verdict above,
+      // and only Adam's own click in My List verifies a check.
+      var st = (c.stories && Array.isArray(c.stories.checks)) ? c.stories.checks : [];
+      if(st.length){
+        lines.push("Story checks (a report — only your click in My List verifies):");
+        var waiting = c.state === "queued" || c.state === "running";
+        var DLV = { yes: "✓ delivered", partly: "◐ partly delivered", no: "✗ not delivered" };
+        var TST = { yes: "✓ has a test", no: "✗ no test would fail without it" };
+        for(var s=0; s<st.length; s++){
+          var sk = st[s] || {}, said = [];
+          if(DLV[sk.delivered]) said.push(DLV[sk.delivered]);
+          if(TST[sk.test]) said.push(TST[sk.test]);
+          var word = said.length ? said.join(" · ") + (sk.evidence ? " — " + sk.evidence : "")
+                                 : (waiting ? "waiting for the review" : "not reported");
+          lines.push("• [" + (sk.box || " ") + "] " + (sk.text || "") + " — " + word);
+        }
+        var more = (c.stories.more|0);
+        if(more > 0) lines.push("…and " + more + " more story check" + (more === 1 ? "" : "s") + " the checker wasn't given");
+      }
       var fl = Array.isArray(c.flags) ? c.flags : [];
       if(fl.length){
         lines.push("Red flags (found without a model):");
         for(var k=0; k<fl.length; k++) lines.push("• " + fl[k]);
       }
       return { cls: "dm-checker c-" + cls, text: lines.join("\n") };
+    }
+    // 2026-12-07 (mining round 5): what a green gate's output shows of its tests (core.gateTestsSeen):
+    // a count, "no tests seen" (a runner's summary said zero, or it printed nothing), or "couldn't
+    // tell" for a runner Shepherd can't read -- never zero for that one. Appended to the passed line.
+    function gateTestsText(t){
+      if(!t || !t.seen) return "";
+      if(t.seen === "counted" && (t.n|0) > 0) return " — " + (t.n|0) + " test" + ((t.n|0) === 1 ? "" : "s") + " seen";
+      if(t.seen === "none") return " — green, but no tests seen";
+      if(t.seen === "unknown") return " — couldn't tell how many tests ran";
+      return "";
     }
     // The red-first proof as text (2026-09-29, core.redFirstVerdict): do the unit's changed tests
     // fail without its fix? A hint beside the gate, always through textContent (the failing lines
@@ -20424,12 +20491,13 @@ local HTML = [[
       var gt = m.gate;
       // 2026-09-29: a repo-declared gate (its base branch's .worktree-check) says so by its label
       var gName = "Test gate" + (gt && gt.label ? " (" + gt.label + ")" : "") + ": ";
-      gEl.className = "dm-gate" + (gt ? " g-" + String(gt.state).replace(/[^a-zA-Z]/g, "") : "");
+      gEl.className = "dm-gate" + (gt ? " g-" + String(gt.state).replace(/[^a-zA-Z]/g, "") : "")
+        + ((gt && gt.state === "passed" && gt.tests && gt.tests.seen === "none") ? " g-notests" : "");
       if(!gt){ gEl.textContent = ""; }
       else if(gt.state === "running"){ gEl.textContent = gName + "Shepherd is running " + (gt.command || "") + "…"; }
       else if(gt.state === "queued"){ gEl.textContent = gName + (gt.command || "") + " is queued behind another run in this repo…"; }
       else if(gt.state === "reading"){ gEl.textContent = gName + "reading " + (gt.command || "") + "…"; }
-      else if(gt.state === "passed"){ gEl.textContent = gName + (gt.command || "") + " passed (Shepherd ran it)"; }
+      else if(gt.state === "passed"){ gEl.textContent = gName + (gt.command || "") + " passed (Shepherd ran it)" + gateTestsText(gt.tests); }
       // 2026-09-17: a suite that never started says nothing about the code -- say that, plainly,
       // instead of "the tests failed".
       else if(gt.state === "couldntRun"){

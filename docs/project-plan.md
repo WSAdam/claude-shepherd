@@ -78,6 +78,10 @@ you select.
 Its card carries a quiet chip, **📐 9/24 ✔**: verified stories out of the tracked ones, then
 anything that has drifted. It never makes a card need you.
 
+When a branch adds or ticks a story's checks, the [merge checker](merging-and-batches.md#story-checks-does-the-diff-deliver-what-the-branch-ticked)
+reports, for each one, whether the diff delivers it and whether a test would fail without it. It's
+a report: it holds no merge and verifies nothing.
+
 Sessions in a project whose stories carry ids are told the convention when they start: a `TODO.md`
 item that serves a story leads with the story's id, and an ask no story covers is named rather than
 built silently.

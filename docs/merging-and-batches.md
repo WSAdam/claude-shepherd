@@ -116,6 +116,13 @@ through your login shell, once per request per commit (a new commit in the workt
   repo's lane says it is *queued behind another run in this repo* instead. The card's merge line
   and the review both name which of the two it is, and a queued gate holds the merge just the same.
   Either way the card's status reads **Working**.
+- A green run says **how many tests its output shows**: *passed (Shepherd ran it) — 412 tests seen*.
+  Shepherd reads the pass summaries of the runners it knows: this repo's own per-file
+  `N run, M failed` totals, `node --test`, vitest, jest, busted, `deno test`, pytest, `cargo test`
+  and a plain TAP plan. When a summary says zero, or the gate printed nothing at all, the line ends
+  *green, but no tests seen*, in the warning colour. A runner it can't read gets *couldn't tell how
+  many tests ran*, never zero. This is a report: the merge, your button and a batch unit's grant
+  don't read it.
 - A red or timed-out run blocks the merge: your button **and** a batch unit's merge on your grant.
   The review leads with the **failing lines** of the suite's own output (`FAIL`, `not ok`, an
   `N run, M failed` summary), names the full log's path, and keeps the last lines underneath as
@@ -323,6 +330,27 @@ What happens next depends on the verdict:
 
 While the review runs, a batch unit's card says *the checker is reviewing it before it merges on
 your grant*. That's a heads-up, not **Needs you**: nothing is waiting on you yet.
+
+#### Story checks: does the diff deliver what the branch ticked?
+
+In a project on [the project plan](project-plan.md), a story's acceptance checks are the `TODO.md`
+lines that lead with its id (`- [ ] US-012: …`). When the branch under review **adds or ticks** such
+lines, the checker gets them along with the stories they name. It compares the checkout's own
+`TODO.md` with the main checkout's, so a `TODO.md` the project gitignores counts too. The stories
+come from the branch's copy of `spec/product/user-stories.md`, else main's.
+
+For each check, the review says whether the diff **delivers** it (*delivered*, *partly*, *not
+delivered*), whether **a test would fail without it** (*has a test* / *no test would fail without
+it*), and where (a `file:line`, or what's missing). A check the model didn't answer reads *not
+reported*.
+
+- **It's a report.** It never changes the verdict, never holds a merge, and never marks anything
+  verified. Only your own click in My List verifies a check.
+- **It stays within the run's budget.** At most 12 checks and 6 stories go in, each cut short; the
+  review counts the rest (*…and 3 more story checks the checker wasn't given*). `verify.maxBudgetUsd`
+  is unchanged.
+- The ids follow the plan's grammar (`US-012`, `US-12` and `US-012, US-013:` all work). A line whose
+  id prefix no story uses (`BUG-7:`) is no story check.
 
 There's one review per request per commit: a new commit in the worktree gets a new review, and the
 verdict is kept in `~/.claude/cc-merge/<key>.checker.json`, so a reload doesn't run it again.

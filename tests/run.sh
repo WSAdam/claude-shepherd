@@ -385,6 +385,12 @@ echo ""
 echo "== node: the merge checker's line in the review (behavioral, runs the shipped checkerText) =="
 node "$DIR/checker-view.test.js" || fail=1
 echo ""
+echo "== lua: the story-aware checker -- the plan's story checks a branch adds or ticks go to the checker as data, answered per check (delivered, a test) as a report that never moves the verdict; a green gate says how many tests its runner's summary shows, none, or couldn't tell (pure + behavioral, stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/story-checker.test.lua" || fail=1
+echo ""
+echo "== node: the story checks in the checker's line and a green gate's test count in the review (behavioral, runs the shipped checkerText / gateTestsText) =="
+node "$DIR/story-checker-view.test.js" || fail=1
+echo ""
 echo "== node: each card says what its session is working on, the tool running and the skill in use (behavioral, runs the shipped workingOnHtml) =="
 node "$DIR/working-on.test.js" || fail=1
 echo ""
