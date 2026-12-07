@@ -190,7 +190,15 @@ _G.hs = hs
 
 local realPrint = print
 local function quiet(fn) print = function() end; local ok, err = pcall(fn); print = realPrint; return ok, err end
+-- 2026-12-07: the load stamps each plan's mtime look with the real clock. A load that crossed a
+-- second boundary left those stamps a second behind a test clock read from os.time() afterwards,
+-- so the 15 s look fell inside the "eight quiet ticks" (a flake in guard-flags' post-merge gate).
+-- Pinned here: the load always runs one second behind the wall clock the test starts from.
+local realTime = os.time
+local LOAD_T = realTime() - 1
+os.time = function(t) if t ~= nil then return realTime(t) end return LOAD_T end
 local ok, err = quiet(function() dofile(ROOT .. "claude-dashboard.lua") end)
+os.time = realTime
 check("the dashboard loads and runs its first refresh", ok)
 if not ok then print("       " .. tostring(err)); finish() end
 check("the panel's message callback was registered", type(CALLBACK) == "function")
@@ -233,7 +241,12 @@ local dash = rawget(_G, "__ccDashboard")
 local fx = dash and dash.fx
 check("the dashboard exposes its effects", type(fx) == "table" and type(fx.stepPlan) == "function")
 if type(fx) ~= "table" or type(fx.stepPlan) ~= "function" then finish() end
-local CLOCK = os.time()
+-- the test's clock starts at the load's own latest stamp, never at the wall clock (see LOAD_T)
+local CLOCK = 0
+for _, m in pairs(fx._planTick.mt) do CLOCK = math.max(CLOCK, tonumber(m.at) or 0) end
+for _, e in pairs(fx._plan) do CLOCK = math.max(CLOCK, tonumber(e.at) or 0) end
+check("the load stamped its plan looks (the clock has something to start from)", CLOCK > 0)
+if CLOCK == 0 then CLOCK = os.time() end
 fx.now = function() return CLOCK end
 local function tiles() return fx._shownItems or {} end
 local function tile(key) for _, it in ipairs(tiles()) do if it.key == key then return it end end end
