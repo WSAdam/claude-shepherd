@@ -122,11 +122,12 @@ local fakeApp = { allWindows = function() return {} end, activate = function() e
 rawset(hs.application, "applicationsForBundleID", function() return { fakeApp } end)
 rawset(hs.application, "find", function() return fakeApp end)
 local TASKS = {}
+FAIL_START = false   -- a global the test flips: the next task refuses to start
 rawset(hs.task, "new", function(bin, cb, a3, a4)
   local args = a3
   if type(a3) == "function" then args = a4 end
   local t = { bin = bin, cb = cb, args = args or {}, running = false }
-  function t:start() self.running = true; return self end
+  function t:start() if FAIL_START then return false end self.running = true; return self end
   function t:setWorkingDirectory() return true end
   function t:terminate() self.running = false; return true end
   function t:isRunning() return self.running end
@@ -209,6 +210,26 @@ js = {}
 post({ a = "merge-diff", v = "u1", text = "delta" })
 check("asking again for the same commits answers from what it has, with no new run",
   #tasks("@@mode") == 1 and pushed("delta") ~= nil)
+
+-- 2026-12-07: a delta whose shell failed printed no mode line, and read in the panel as "no file
+-- changed" -- and a run that couldn't start carried no commits, so the panel kept "reading…" forever
+write(MD .. "/u1.notyet", json.encode({ worktree = WT, commonDir = REPO .. "/.git", branch = BR, head = string.rep("c", 40), at = now - 300 }))
+js = {}
+post({ a = "merge-diff", v = "u1", text = "delta" })
+local et = tasks("cccccccccc")
+finishTask(et[1], "")
+p = pushed("delta")
+check("a delta whose shell gave no answer says so, never 'no file changed'  (" .. json.encode(p or {}) .. ")",
+  p and p.error ~= nil and p.diff == nil)
+check("...naming its commits, so the panel can tell which review it belongs to", p and p.from == "ccccccc" and p.to == "bbbbbbb")
+write(MD .. "/u1.notyet", json.encode({ worktree = WT, commonDir = REPO .. "/.git", branch = BR, head = string.rep("e", 40), at = now - 200 }))
+js = {}
+FAIL_START = true
+post({ a = "merge-diff", v = "u1", text = "delta" })
+FAIL_START = false
+p = pushed("delta")
+check("a delta that couldn't start says so, naming its commits  (" .. json.encode(p or {}) .. ")",
+  p and p.error ~= nil and p.from == "eeeeeee" and p.to == "bbbbbbb")
 
 -- the full diff: the same way, base...head
 js = {}

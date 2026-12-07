@@ -240,6 +240,19 @@ const review = { key: "k1", merge: {
   check("Not yet sends the hold with the typed note (Shepherd adds the saved line notes)", held.hold && held.hold.text === "Nearly.");
   check("...and the notes list empties", held.list === "" && held.label === "Not yet");
 
+  // 2026-12-07: the full diff of the LAST ask stayed open on the next one, showing an old head's diff
+  const next = await page.evaluate((r) => {
+    const h = JSON.parse(JSON.stringify(r));
+    h.merge.at = 1796000000; h.merge.since = { from: "bbbbbbb", to: "ddddddd" };
+    Object.assign(findItem(h.key), h); renderDetail();
+    return { full: getComputedStyle(document.getElementById("dm-diff")).display,
+             btn: document.getElementById("dm-diffbtn").textContent,
+             asked: window.__sent.filter((m) => m.a === "merge-diff").pop() };
+  }, review);
+  check("the unit asks again: the last ask's full diff is closed  (" + JSON.stringify(next) + ")",
+    next.full === "none" && next.btn === "Full diff");
+  check("...and the new delta is asked for", next.asked && next.asked.text === "delta");
+
   await browser.close();
   finish();
 })().catch((e) => { console.log("FAIL - browser run crashed: " + e.message); process.exit(1); });

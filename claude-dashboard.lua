@@ -6667,6 +6667,11 @@ function FX.mergeDiff(key, view)
       rec.state, rec.task = "done", nil
       rec.payload = { key = key, view = view, diff = diff,
                       from = since and since.from:sub(1, 7) or nil, to = since and since.to:sub(1, 7) or nil }
+      -- the delta's shell always names its mode first: none at all means the shell itself failed,
+      -- which must not read as "no file changed"
+      if view == "delta" and not diff.mode then
+        rec.payload.diff, rec.payload.error = nil, "git gave no answer (exit " .. tostring(code) .. ")"
+      end
       print("[cc-dashboard] ✅ review: " .. view .. " diff for " .. r.branch .. ", " .. #diff.files
         .. " file(s), exit " .. tostring(code))
       FX.mergeDiffPush(rec.payload)
@@ -6676,7 +6681,8 @@ function FX.mergeDiff(key, view)
   if not (rec.task and rec.task:start()) then
     FX._reviewDiffs[slot] = nil
     print("[cc-dashboard] ❌ review: couldn't start the " .. view .. " diff for " .. r.branch)
-    FX.mergeDiffPush({ key = key, view = view, error = "couldn't run git" })
+    FX.mergeDiffPush({ key = key, view = view, error = "couldn't run git",
+                       from = since and since.from:sub(1, 7) or nil, to = since and since.to:sub(1, 7) or nil })
   end
 end
 
@@ -20751,6 +20757,8 @@ local HTML = [[
         return;
       }
       var st = reviewState(key, m), c = MERGE_DIFF[key] || (MERGE_DIFF[key] = {}), s = m.since;
+      // a new ask (after a Not yet) is a new head: the full diff of the last one is closed, not shown
+      if(c.at !== m.at){ c.at = m.at; c.full = null; c.showFull = false; }
       // the review leads with the delta: ask Shepherd for it once per pair of commits
       if(s && !s.same){
         var tag = s.from + ".." + s.to;
