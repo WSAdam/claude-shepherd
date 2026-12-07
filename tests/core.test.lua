@@ -16023,5 +16023,39 @@ do
   check("the plan never makes a card need Adam", needs:find("plan", 1, true) == nil)
 end
 
+-- ---- A heads-up never takes the word of a session at work (2026-12-07) ----
+do
+  -- 2026-12-07: Chargeback Sentinel read "Heads-up" while it was working: its merge request from two
+  -- days earlier had landed outside Shepherd, and the merge arm of core.needsYouKind returned its
+  -- heads-up without asking whether the session itself was at work (the My List arm already did).
+  local NOW = 1796651330
+  local function landedTile(extra)
+    local t = { key = "84c70cd2", status = "working", session_pid = "2400", procAlive = true, stale = false, bg_active = false,
+                merge = { phase = "requested", needsYou = true, landed = { sha = "749fdcc", at = 1796499463 },
+                          waiterAlive = false, checking = false } }
+    for k, v in pairs(extra or {}) do t[k] = v end
+    return t
+  end
+  local k, src = core.needsYouKind(landedTile(), NOW)
+  eq("a working session whose old merge already landed gets no heads-up verdict  (" .. tostring(src) .. ")", k, nil)
+  eq("...so it ranks with the working sessions", core.instanceTier(landedTile(), {}, NOW), core.TIER_RUNNING)
+  eq("...and the lock counts it as working", core.lockState(landedTile()), "working")
+  eq("the same notice on a finished session is still a heads-up", core.needsYouKind(landedTile({ status = "done" }), NOW), "fyi")
+  local waiterGone = landedTile(); waiterGone.merge.landed = nil
+  eq("a working session whose merge request nobody waits on any more reads Working too",
+     core.needsYouKind(waiterGone, NOW), nil)
+  local after = landedTile(); after.merge = { phase = "merged", needsYou = true }
+  eq("...and so does one with an acknowledge-only post-merge notice", core.needsYouKind(after, NOW), nil)
+  eq("a finished session whose background agents still run keeps its word as well",
+     core.needsYouKind(landedTile({ status = "done", bg_active = true }), NOW), nil)
+  eq("a tab-less leftover gone quiet at working doesn't: the heads-up shows",
+     core.needsYouKind(landedTile({ tabless = true, stale = true }), NOW), "fyi")
+  eq("...nor does one the watchdog calls hung", core.needsYouKind(landedTile({ hung = true }), NOW), "fyi")
+  eq("a dead session whose file still says working keeps its heads-up (the session that asked has gone)",
+     core.needsYouKind({ status = "working", askHeld = true, procAlive = false }, NOW), "fyi")
+  local live = landedTile(); live.merge.landed = nil; live.merge.waiterAlive = true
+  eq("a merge Adam can still press stays Needs you on a working session", core.needsYouKind(live, NOW), "needs")
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

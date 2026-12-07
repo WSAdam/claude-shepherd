@@ -1719,6 +1719,17 @@ end
 M.TIER_FYI = 3.7
 M.FYI_WORD = "Heads-up"
 
+-- A live session doing something right now (2026-12-07): working (but not a tab-less leftover gone
+-- quiet, M.tablessStalled, nor one the watchdog calls hung), a finished one whose background agents
+-- or jobs still run, or the driver of a running batch. An acknowledge-only heads-up never takes such
+-- a card's word (Adam, 2026-10-13: "if something is still working i expect it to say working not
+-- heads-up"). nil procAlive = not probed = alive, as in M.needsYouKind. Pure.
+function M.sessionAtWork(it)
+  if type(it) ~= "table" or it.procAlive == false or it.hung then return false end
+  if it.status == "working" and not M.tablessStalled(it) then return true end
+  return it.bg_active == true or M.isDriving(it)
+end
+
 -- A cause that usually clears itself: a connection blip, a timeout, an overloaded model.
 -- (2026-09-17 live: Adam started a VPN, a card went red with "[runtime error] Connectio..."
 -- and outranked every working session; the fault healed itself and the session was back to
@@ -1773,12 +1784,19 @@ function M.needsYouKind(it, now)
   -- parallel, a blocked one going quiet is exactly how work gets silently lost -- a worse
   -- failure than the nagging this rule exists to stop.) A MERGED unit whose post-merge gate went
   -- red hours ago, with its worktree already gone, really does leave nothing but acknowledging.
+  -- 2026-12-07: a merge notice that only asks to be acknowledged gives NO verdict while the session
+  -- is at work (M.sessionAtWork): Chargeback Sentinel read "Heads-up" mid-turn because a request it
+  -- made two days earlier had landed outside Shepherd. The notice and its Dismiss stay in the detail
+  -- (they read it.merge, not this verdict); the heads-up comes back when the turn ends.
   local m = type(it.merge) == "table" and it.merge or nil
+  local atWork = M.sessionAtWork(it)
   if m and m.needsYou then
     if m.phase == "requested" then
       -- 2026-11-12: its branch is already in the base -- Merge and Not yet can't change anything
-      if type(m.landed) == "table" then return "fyi", "merge", "it's already merged -- Dismiss to clear it" end
-      if m.waiterAlive == false then return "fyi", "merge", "nothing is waiting for the answer any more" end
+      if type(m.landed) == "table" then
+        if not atWork then return "fyi", "merge", "it's already merged -- Dismiss to clear it" end
+      elseif m.waiterAlive == false then
+        if not atWork then return "fyi", "merge", "nothing is waiting for the answer any more" end
       -- 2026-09-22: while the readiness gate runs, the review's Merge button is disabled --
       -- there is nothing on the card to press. Two of these at once read as Shepherd re-asking
       -- the merge Adam had JUST approved, in red, above every working session. It re-ranks
@@ -1787,10 +1805,10 @@ function M.needsYouKind(it, now)
       -- working not heads-up"): that state was a heads-up; it is Shepherd working (core.mergeChecking),
       -- so this arm gives no verdict and the card reads Working, ranked with the working sessions.
       -- The card's merge line still says which check: running, or queued behind another run.
-      if not M.mergeChecking(it) then return "needs", "merge" end
+      elseif not M.mergeChecking(it) then return "needs", "merge" end
     elseif m.phase == "blocked" then
       return "needs", "merge"
-    else
+    elseif not atWork then
       return "fyi", "merge", "nothing here changes it -- Dismiss once you've read it"
     end
   end
