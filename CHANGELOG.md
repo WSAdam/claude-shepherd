@@ -4,6 +4,39 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-07 — Mining round 5: review, safety, the fleet, the phone and `/pm`
+
+- **Merge review.** The **Changes tab** shows everything a worktree did since it branched (commits,
+  uncommitted and new files), and its card and Instances row carry a **+N −M** chip
+  (`branchDiff.enabled`, `branchDiff.refreshSeconds`: default 120, at least 30). After **Not yet**,
+  the unit's next review leads with only what changed since, with per-file seen marks, and **line
+  notes** on the diff go back to the unit as one prompt. A green gate says how many tests its output
+  showed, and *green, but no tests seen* in the warning colour. For a branch that ticks story-id
+  TODO lines, the checker reports per check whether the diff delivers it and has a test (report
+  only).
+- **Safety.** Red flags (the merge checker and the fakeDone Stop guard) now also catch a loosened
+  test: lint/type suppressions, `[skip ci]`, `continue-on-error`, `--no-verify`, raised timeouts or
+  thresholds, swallowed exceptions, rewritten snapshots. A new Stop guard, `stopGuards.openItems`
+  (off by default), sends back once a turn that says done while TODO.md lines it wrote are still
+  `[ ]`. Settings → Approvals → Stop guards has a switch for each of the four guards.
+- **Attribution.** Claude Code's own attribution is off in `defaults/claude-settings.json`, so no
+  session adds a `Co-Authored-By` trailer; the installer keeps an attribution setting you already
+  have untouched. Diagnostics warns when the headless claude Shepherd runs (checker, coach, audit)
+  is older than your sessions' claude.
+- **Fleet.** **⌘⌥G** opens a list of every session; type a few letters and press Return to jump.
+  The 🐑 in the menu bar shows how many sessions need you, even while the panel is hidden.
+- **Start sessions from your phone.** Per project, off by default: right-click its card → **Phone
+  can start sessions here**. Shepherd keeps one `claude remote-control --spawn same-dir` running in
+  the project's main checkout, and a session started that way reads **📱 from phone**. Anyone signed
+  in to your claude.ai account can then start sessions on this Mac, so turn it on only where that's
+  acceptable. See
+  [Start sessions from your phone](docs/providers-and-integrations.md#start-sessions-from-your-phone).
+- **`/pm`.** A story can wait on another (`_(after US-012)_` reads Waiting, and `/pm next` skips
+  it), be dropped (`_(dropped: why)_` leaves the counts) or be parked with a "when".
+  `/pm close <milestone>` gives a verdict (accepted, with open items, or not accepted), proposes
+  lessons and DECISIONS.md entries, and writes `spec/product/close-outs.md`. `/pm verify --walk`
+  turns the To verify lane into one ordered manual pass.
+
 ## 2026-12-07 — Start new project is a wizard, with a GitHub repo
 
 - **Start new project** in the New session dialog is now four steps: **Where** (the folder the
