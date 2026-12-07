@@ -265,13 +265,24 @@ Act on the session that needs you without touching the panel:
 - **⌘⌥S**: spawn a new session (two quick prompts: folder, then initial task).
 - **⌘⌥B**: show or hide the panel. It restores the panel even after a Dock-minimize. The 🐑
   menu-bar icon → **Show panel** always works too.
+- **⌘⌥G**: **jump to any session by typing**. A list of every session opens: its project (and its
+  chat title when the project runs two), then its status word, how long it has been in it and a
+  worktree's branch. Sessions that need you come first, then the ones at work, then the rest. Type
+  a few letters of any of that (`bil` finds billing, `needs` the ones waiting on you), and Return
+  jumps there the way the card's Jump does: the window, then the session's own tab. Esc or a second
+  ⌘⌥G closes it.
 
-Remap any of them in `~/.claude/cc-config.json` under `hotkeys`, each as
+Remap any of them in `~/.claude/cc-config.json` under `hotkeys` (`approveFront`, `jumpNeedy`,
+`cycle`, `spawn`, `toggle`, `jumpTo`), each as
 `{ "mods": [...], "key": "x" }`. Valid modifiers are `cmd`/`command`, `ctrl`/`control`,
 `alt`/`option`, `shift` and `fn`. macOS can't bind a bare key globally **except function keys**
 (`f1`–`f20`, with `"mods": []`). Single-modifier combos collide (`ctrl` alone breaks terminal
 readline, `alt` alone hits app shortcuts), so ⌘⌥ or ⌃⌥ are the low-conflict picks. A malformed
 entry keeps its default. Reload Hammerspoon (🐑 → **Reload config**) after editing.
+
+**The menu-bar count.** The 🐑 in the menu bar shows how many sessions need you (`🐑 2`), so you
+can see it with the panel hidden. It counts the same "Needs you" the cards say, never a heads-up,
+and shows just 🐑 when nothing needs you. Clicking it opens the same menu as before.
 
 ## Stream Deck
 

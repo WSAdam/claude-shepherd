@@ -277,6 +277,9 @@ echo ""
 echo "== lua: panel UX =="
 lua "$DIR/ui.test.lua" || fail=1
 echo ""
+echo "== lua: jump by typing (hs.chooser hotkey) + the menu bar's needs-you count (pure + stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/jump-menubar.test.lua" || fail=1
+echo ""
 
 echo "== lua: dashboard smoke (load + first refresh under a stubbed hs) =="
 # Redirect HOME so a stray read/write can't touch the real ~/.claude.

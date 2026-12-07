@@ -32,6 +32,7 @@ do
       if pm[k] then pcall(function() pm[k]:stop() end) end
     end
     if pm.menubar then pcall(function() pm.menubar:delete() end) end
+    if pm.jumpChooser then pcall(function() pm.jumpChooser:delete() end) end  -- 2026-12-07: jump by typing
   end
   -- #33: the prior instance's SSH-bridge doEvery timers live in its module-local
   -- `bridge` table (exported on _G.__ccDashboard.bridge), out of reach of the
@@ -135,7 +136,7 @@ local SD_BRIGHTNESS       = 70
 local STREAMDECK_ACTIONS  = true   -- reserve the bottom-left row for global action keys
 local SD_JUMP_RESET       = 8      -- s: a fresh Jump press after this idle gap restarts at the neediest
 
--- Global hotkeys (set HOTKEYS_ENABLED = false to disable). All five are configurable via
+-- Global hotkeys (set HOTKEYS_ENABLED = false to disable). All six are configurable via
 -- cc-config.json's `hotkeys` block (each entry { "mods": ["cmd","alt"], "key": "a" }); a missing
 -- or malformed entry keeps its ⌘⌥ default. These bind far earlier than loadConfig()/FX, so read
 -- the file directly here -- core.resolveHotkeys validates + fills defaults. The ⌨ legend (built
@@ -23485,6 +23486,8 @@ local legendGlobals = {
   { mods = HOTKEY_CYCLE[1],         key = HOTKEY_CYCLE[2],         desc = "Jump to the next session" },
   { mods = HOTKEY_SPAWN[1],         key = HOTKEY_SPAWN[2],         desc = "Spawn a new Claude session" },
   { mods = HOTKEY_TOGGLE[1],        key = HOTKEY_TOGGLE[2],        desc = "Show / hide this panel" },
+  -- 2026-12-07: _hk.jumpTo, not a HOTKEY_* local -- the main chunk is at Lua's 200-local cap
+  { mods = _hk.jumpTo[1],           key = _hk.jumpTo[2],           desc = "Jump to any session by typing a few letters of its name" },
 }
 local legendPanel = {
   { combo = "Enter",  desc = "Send the nudge to the selected session" },
@@ -23632,6 +23635,20 @@ if M.menubar then
       { title = "Reload config", fn = function() hs.reload() end },
     }
   end)
+end
+-- 2026-12-07 (mining round 5): the 🐑 carries how many sessions need Adam -- the cards' one verdict
+-- (it.needsYou == "needs", never a heads-up), so the number is there while the panel is hidden. The
+-- tick calls this right after FX.annotateNeedsYou; the title is set only when the number moves.
+FX._menubarNeeds = 0   -- the count the title shows now: the bare sheep above is 0
+function FX.stepMenubarCount(list)
+  if not M.menubar then return end
+  local n = core.needsYouCount(list, FX.now())
+  local title, tip = core.menubarUpdate(FX._menubarNeeds, n)
+  if not title then return end
+  M.menubar:setTitle(title)
+  M.menubar:setTooltip(tip)
+  FX._menubarNeeds = n
+  print("[cc-dashboard] 🐑 menu bar: " .. n .. " session(s) need you")
 end
 
 -- ⌘V into the panel: hs.webview text inputs don't get the standard paste shortcut
@@ -24740,6 +24757,11 @@ function FX._refreshBody()
   -- whether each card really needs Adam (a live counterpart AND an affordance that changes
   -- something) or is only a heads-up; the ranking and the panel both read what it stamps.
   FX.annotateNeedsYou(list)
+  -- 2026-12-07: the 🐑 menu-bar count of sessions that need Adam. After the needs-you stamp.
+  do
+    local okm, errm = pcall(FX.stepMenubarCount, list)
+    if not okm then print("[cc-dashboard] ❌ menu-bar count failed: " .. tostring(errm)) end
+  end
   -- 2026-10-03: the fleet-idle alert and spoken needs-you edges. After the needs-you stamp.
   do
     local oki, erri = pcall(FX.stepFleetIdle, list, cfg)
@@ -24898,6 +24920,50 @@ function FX._refreshBody()
   end
 end
 
+-- 2026-12-07 (mining round 5): jump by typing. hotkeys.jumpTo (⌘⌥G) opens ONE hs.chooser, made on
+-- first use and kept on M (a re-dofile deletes it, like the menubar). Its rows are rebuilt from the
+-- live list on every open (core.jumpChooserRows: needs-you, then at work, then the rest); typing
+-- filters them through core.jumpChooserFilter (a queryChangedCallback replaces hs.chooser's own
+-- substring filter); Return takes the panel's own Jump -- core.handleAction "focus", the window and
+-- then FX.selectTab -- through dispatchSerialized, as the jump hotkey does. No process runs here.
+function FX.jumpChooserPick(choice)
+  if type(choice) ~= "table" or choice.key == nil then return end   -- Esc
+  local it
+  for _, x in ipairs(lastRenderList or refreshList()) do
+    if x.key == choice.key then it = x; break end
+  end
+  if not it then
+    print("[cc-hotkey] ⚠️ jump-to: " .. tostring(choice.text) .. " has gone")
+    FX.alert("Claude Shepherd: that session has gone")
+    return
+  end
+  lastJumpKey = it.key
+  print("[cc-hotkey] jump-to -> " .. tostring(it.name))
+  dispatchSerialized(it, "focus", function() core.handleAction(FX, it, "focus") end)
+end
+function FX.openJumpChooser()
+  if M.jumpChooser and M.jumpChooser:isVisible() then M.jumpChooser:hide(); return end  -- a second press closes it
+  local rows = core.jumpChooserRows(lastRenderList or refreshList(), FX.now())
+  if #rows == 0 then FX.alert("Claude Shepherd: no sessions"); return end
+  if not M.jumpChooser then
+    M.jumpChooser = hs.chooser.new(function(choice)
+      local ok, err = pcall(FX.jumpChooserPick, choice)
+      if not ok then print("[cc-hotkey] ❌ jump-to failed: " .. tostring(err)) end
+    end)
+    if not M.jumpChooser then print("[cc-hotkey] ❌ jump-to: hs.chooser.new returned nil"); return end
+    M.jumpChooser:placeholderText("Jump to a session — type a few letters, then Return")
+    M.jumpChooser:searchSubText(true)
+    M.jumpChooser:queryChangedCallback(function(q)
+      M.jumpChooser:choices(core.jumpChooserFilter(FX._jumpRows, q))
+    end)
+  end
+  FX._jumpRows = rows
+  M.jumpChooser:query("")
+  M.jumpChooser:choices(rows)
+  M.jumpChooser:show()
+  print("[cc-hotkey] 🔍 jump-to: " .. #rows .. " session(s)")
+end
+
 -- Bind global hotkeys to act on whichever session needs you, no panel needed.
 -- The target SELECTION is cc-core logic (tested); here we just wire the keys.
 local function bindHotkeys()
@@ -24930,6 +24996,11 @@ local function bindHotkeys()
     end),
     hs.hotkey.bind(HOTKEY_SPAWN[1], HOTKEY_SPAWN[2], function() spawnPrompt() end),
     hs.hotkey.bind(HOTKEY_TOGGLE[1], HOTKEY_TOGGLE[2], function() togglePanel() end),
+    -- 2026-12-07: jump by typing (FX.openJumpChooser)
+    hs.hotkey.bind(_hk.jumpTo[1], _hk.jumpTo[2], function()
+      local ok, err = pcall(FX.openJumpChooser)
+      if not ok then print("[cc-hotkey] ❌ jump-to chooser failed: " .. tostring(err)) end
+    end),
   }
   print("[cc-dashboard] hotkeys bound")
 end

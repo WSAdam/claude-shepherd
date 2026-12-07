@@ -8472,7 +8472,7 @@ function M.hotkeyLegend(globals, panelKeys)
   return out
 end
 
--- The five configurable global hotkeys, in the dashboard's HOTKEY_* shape ([1]=mods, [2]=key).
+-- The six configurable global hotkeys, in the dashboard's HOTKEY_* shape ([1]=mods, [2]=key).
 -- These are the ⌘⌥ defaults; cc-config.json's `hotkeys` block overrides any of them.
 local HOTKEY_DEFAULTS = {
   approveFront = { { "cmd", "alt" }, "a" },
@@ -8480,8 +8480,12 @@ local HOTKEY_DEFAULTS = {
   cycle        = { { "cmd", "alt" }, "n" },
   spawn        = { { "cmd", "alt" }, "s" },
   toggle       = { { "cmd", "alt" }, "b" },
+  -- 2026-12-07 (mining round 5): jump to any session by typing its name (hs.chooser). G for "go
+  -- to": macOS binds nothing on ⌘⌥G (⌘⌥Space is Finder's search window, ⌘⌥D the Dock, ⌘⌥H/M/W
+  -- hide/minimise/close), and the browsers' ⌘⌥I/J/U devtools keys are left alone.
+  jumpTo       = { { "cmd", "alt" }, "g" },
 }
-local HOTKEY_ACTIONS  = { "approveFront", "jumpNeedy", "cycle", "spawn", "toggle" }
+local HOTKEY_ACTIONS  = { "approveFront", "jumpNeedy", "cycle", "spawn", "toggle", "jumpTo" }
 -- Modifier names hs.hotkey.bind accepts (both spellings). Anything else is rejected so a
 -- typo can't half-bind a key or throw at bind time -- the action reverts to its default.
 local HOTKEY_MODS_OK  = { cmd = true, command = true, ctrl = true, control = true,
@@ -8531,7 +8535,7 @@ function M.resolveOneHotkey(entry, default)
   return { mods, key }
 end
 
--- Resolve all five global hotkeys from cc-config.json's `hotkeys` block, each falling back
+-- Resolve all six global hotkeys from cc-config.json's `hotkeys` block, each falling back
 -- to its ⌘⌥ default. Pure; the dashboard feeds the result to BOTH hs.hotkey.bind and the
 -- ⌨ legend, so the displayed combos can't drift from what's actually bound.
 function M.resolveHotkeys(cfg)
@@ -8542,6 +8546,168 @@ function M.resolveHotkeys(cfg)
     out[name] = M.resolveOneHotkey(hk[name], HOTKEY_DEFAULTS[name])
   end
   return out
+end
+
+-- ---- Jump by typing + the menu bar's needs-you count (2026-12-07, mining round 5) ----------
+-- The jump hotkey (hotkeys.jumpTo) opens an hs.chooser of every session; typing filters it and
+-- Return jumps through the panel's own Jump (core.handleAction "focus": window + tab). The 🐑
+-- menu-bar item carries how many sessions need Adam, so the number is there with the panel hidden.
+-- Both read the cards' ONE verdict (it.needsYou, stamped by FX.annotateNeedsYou from
+-- M.needsYouKind); an unstamped item asks the predicate, as M.lockState does. A heads-up never counts.
+local function verdictOf(it, now)
+  local kind = it.needsYou
+  if kind == nil then kind = M.needsYouKind(it, now) end
+  return kind
+end
+
+-- The card's elapsed-in-status age, as the panel's fmtAge prints it: 45s / 12m / 3h. "" without a since.
+function M.ageShort(since, now)
+  since = tonumber(since)
+  if not since then return "" end
+  local s = math.max(0, math.floor((tonumber(now) or os.time()) - since))
+  if s < 60 then return s .. "s" end
+  if s < 3600 then return math.floor(s / 60) .. "m" end
+  return math.floor(s / 3600) .. "h"
+end
+
+-- The status word a card shows, in the panel's words (statusWords' LABELS): the verdict first,
+-- then a running batch, a merge Shepherd is checking, background work, and the raw status.
+local JUMP_WORDS = { idle = "Idle", working = "Working", approval = "Needs you", done = "Ready for you",
+                     error = "Error" }
+function M.jumpStatusWord(it, now)
+  if type(it) ~= "table" then return "" end
+  local kind = verdictOf(it, now)
+  if kind == "needs" then return "Needs you" end
+  if kind == "fyi" then return it.retrying and "Retrying" or M.FYI_WORD end
+  if M.isDriving(it) then
+    local n = type(it.fleet.units) == "table" and #it.fleet.units or 0
+    return "Driving " .. n .. " unit" .. (n == 1 and "" or "s")
+  end
+  if M.mergeChecking(it) then return "Working" end
+  if it.bg_active and (it.status == "done" or it.status == "idle") then return "Running" end
+  local st = type(it.status) == "string" and it.status ~= "" and it.status or "idle"
+  return JUMP_WORDS[st] or st
+end
+
+-- 1 needs-you, 2 at work, 3 the rest -- the order the chooser lists them in.
+local function jumpBucket(it, now)
+  if verdictOf(it, now) == "needs" then return 1 end
+  if M.sessionAtWork(it) or M.mergeChecking(it) then return 2 end
+  return 3
+end
+local function nonEmpty(s) return type(s) == "string" and s ~= "" and s or nil end
+
+-- One chooser row per session: text = its card's name (the project), plus the chat title when
+-- the project is doubled up or its own name when that differs; subText = status word · age, plus
+-- the branch of a worktree session. Ranked needs-you first (longest waiting first), then the
+-- sessions at work (most recently active first), then the rest (most recently active first).
+-- Only basic Lua types go in a row: hs.chooser copies them and hands one back on Return.
+function M.jumpChooserRows(list, now)
+  now = tonumber(now) or os.time()
+  local arr = {}
+  for _, it in ipairs(type(list) == "table" and list or {}) do
+    if type(it) == "table" and it.key ~= nil then
+      local own = nonEmpty(it.label) or nonEmpty(it.autoTitle) or nonEmpty(it.name) or tostring(it.key)
+      local project = nonEmpty(it.stackName) or own
+      local who = nonEmpty(it.sessTitle) or (own ~= project and own or nil)
+      local sub = M.jumpStatusWord(it, now)
+      local age = M.ageShort(it.since, now)
+      if age ~= "" then sub = sub .. " · " .. age end
+      local br = nonEmpty(it.branch)
+      if br and it.isMainWt == false then sub = sub .. " · " .. br end
+      arr[#arr + 1] = { row = { key = tostring(it.key), text = project .. (who and (" · " .. who) or ""), subText = sub },
+                        bucket = jumpBucket(it, now), since = tonumber(it.since) or 0,
+                        updated = tonumber(it.updated) or 0, key = tostring(it.key) }
+    end
+  end
+  table.sort(arr, function(a, b)
+    if a.bucket ~= b.bucket then return a.bucket < b.bucket end
+    if a.bucket == 1 then
+      if a.since ~= b.since then return a.since < b.since end
+    elseif a.updated ~= b.updated then
+      return a.updated > b.updated
+    end
+    return a.key < b.key
+  end)
+  local out = {}
+  for i, e in ipairs(arr) do out[i] = e.row end
+  return out
+end
+
+-- How well one query word matches a lower-cased haystack: nil when its letters don't occur in
+-- order. A straight substring scores highest (more at a word start); otherwise the letters are
+-- matched in order, with points for a letter right after the previous one or at a word start.
+local function isWordStart(hay, at)
+  if at <= 1 then return true end
+  return hay:sub(at - 1, at - 1):find("[%s%-_/%.·:]") ~= nil or hay:byte(at - 1) >= 0x80
+end
+local function fuzzyWord(word, hay)
+  local s = hay:find(word, 1, true)
+  if s then return 1000 + #word * 10 + (isWordStart(hay, s) and 100 or 0) - s end
+  local score, from, prev = 0, 1, nil
+  for i = 1, #word do
+    local at = hay:find(word:sub(i, i), from, true)
+    if not at then return nil end
+    score = score + 1
+    if prev and at == prev + 1 then score = score + 5 end
+    if isWordStart(hay, at) then score = score + 8 end
+    prev, from = at, at + 1
+  end
+  return score
+end
+
+-- Filter the chooser's rows by what Adam typed: every whitespace-separated word must match the
+-- row's text + subText (so a status word works too); best matches first, and equal matches keep
+-- the ranked order. An empty query keeps every row. Returns a new list; the rows are never edited.
+function M.jumpChooserFilter(rows, query)
+  rows = type(rows) == "table" and rows or {}
+  local words = {}
+  for w in tostring(query or ""):lower():gmatch("%S+") do words[#words + 1] = w end
+  if #words == 0 then
+    local all = {}
+    for i, r in ipairs(rows) do all[i] = r end
+    return all
+  end
+  local hits = {}
+  for i, r in ipairs(rows) do
+    local hay = (tostring(r.text or "") .. "  " .. tostring(r.subText or "")):lower()
+    local total = 0
+    for _, w in ipairs(words) do
+      local sc = fuzzyWord(w, hay)
+      if not sc then total = nil; break end
+      total = total + sc
+    end
+    if total then hits[#hits + 1] = { r = r, score = total, i = i } end
+  end
+  table.sort(hits, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.i < b.i
+  end)
+  local out = {}
+  for i, h in ipairs(hits) do out[i] = h.r end
+  return out
+end
+
+-- How many sessions need Adam right now: the needs-you verdict only, never a heads-up.
+function M.needsYouCount(list, now)
+  local n = 0
+  for _, it in ipairs(type(list) == "table" and list or {}) do
+    if type(it) == "table" and verdictOf(it, now) == "needs" then n = n + 1 end
+  end
+  return n
+end
+
+-- The menu-bar title and tooltip for a needs-you count: the bare sheep at zero, the number beside it otherwise.
+function M.menubarTitle(n)
+  n = math.max(0, math.floor(tonumber(n) or 0))
+  if n == 0 then return "🐑", "Claude Shepherd — Claude sessions" end
+  return "🐑 " .. n, "Claude Shepherd — " .. n .. (n == 1 and " session needs" or " sessions need") .. " you"
+end
+
+-- The title to set when the count moves from prevN to n, or nil when it hasn't (nothing to set).
+function M.menubarUpdate(prevN, n)
+  if tonumber(prevN) == tonumber(n) then return nil end
+  return M.menubarTitle(n)
 end
 
 -- Extract the latest assistant text from a transcript.jsonl tail, for the "live
