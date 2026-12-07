@@ -308,6 +308,19 @@ do
   check("...with no files", #gone.files == 0)
 end
 check("a delta line for an id that isn't a commit id is refused", core.reviewDeltaCmd(req, "HEAD;ls", rebasedHead) == nil)
+-- the git-locks rule (tests/ui.test.lua): the review's git moved here from FX.mergeDiff, so every git
+-- these lines run must still be GIT_OPTIONAL_LOCKS=0 git -- the panel never takes a checkout's lock
+for name, cmd in pairs({ delta = core.reviewDeltaCmd(req, notYetHead, rebasedHead), full = core.mergeDiffCmd(req, rebasedHead) }) do
+  local n, bare, pos = 0, 0, 1
+  while true do
+    local s = cmd:find("git --git-dir=", pos, true)
+    if not s then break end
+    n = n + 1
+    if cmd:sub(s - 21, s - 1) ~= "GIT_OPTIONAL_LOCKS=0 " then bare = bare + 1 end
+    pos = s + 1
+  end
+  check("every git in the " .. name .. " line takes no lock  (" .. n .. " gits, " .. bare .. " bare)", n > 0 and bare == 0)
+end
 sh("rm -rf '" .. REPO:gsub("/repo$", "") .. "'")
 
 finish()

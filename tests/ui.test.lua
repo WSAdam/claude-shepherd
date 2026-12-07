@@ -5127,12 +5127,21 @@ do
   check("git-locks pin: the dashboard writes no bare git for a checkout  (" .. runs .. " runs, " .. #bare .. " bare: "
         .. table.concat(bare, " | "):sub(1, 600) .. ")", #bare == 0)
   local uses = select(2, lua:gsub("core%.GIT %.%. ", ""))
-  check("git-locks pin: the Changes tab, merge diff, worktree list, branch list and remote go through core.GIT  ("
-        .. uses .. " uses)", uses >= 9)
-  for _, fn in ipairs({ "FX.gitRoot", "FX.gitStatus", "FX.gitDiff", "FX.mergeDiff", "FX.repoWorktrees" }) do
+  -- 2026-12-07 REQUIREMENT CHANGE (review delta): the merge diff's git moved from FX.mergeDiff into
+  -- core.mergeDiffCmd / core.reviewDeltaCmd (still M.GIT; tests/review-delta.test.lua checks every git
+  -- they write carries GIT_OPTIONAL_LOCKS=0), so the dashboard's own count is one lower: 9 -> 8.
+  check("git-locks pin: the Changes tab, worktree list, branch list and remote go through core.GIT  ("
+        .. uses .. " uses)", uses >= 8)
+  for _, fn in ipairs({ "FX.gitRoot", "FX.gitStatus", "FX.gitDiff", "FX.repoWorktrees" }) do
     local body = src:match("function " .. fn:gsub("%.", "%%.") .. "%(.-\nend\n") or ""
     check("git-locks pin: " .. fn .. " runs git through core.GIT",
           body:find("core.GIT .. ", 1, true) ~= nil and not body:find('hs.execute("git', 1, true))
+  end
+  do
+    local body = src:match("function FX%.mergeDiff%(.-\nend\n") or ""
+    check("git-locks pin: FX.mergeDiff builds its git with core.mergeDiffCmd / core.reviewDeltaCmd, never hs.execute",
+          body:find("core.mergeDiffCmd(", 1, true) ~= nil and body:find("core.reviewDeltaCmd(", 1, true) ~= nil
+          and not body:find("hs.execute", 1, true))
   end
   -- cc-commits.sh (the commit stats) runs git log over every repo a session worked in
   local g = io.open(ROOT .. "cc-commits.sh", "r")
