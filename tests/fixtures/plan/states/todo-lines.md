@@ -1,0 +1,15 @@
+# TODO
+
+- [x] US-001: Paying by card marks the booking paid (checkout)
+- [ ] US-002: The receipt names the slot (mailer)
+- [x] US-009: The old export still opens last year's file (export)
+- [ ] US-009: The old export handles a blank row (export)
+- [ ] US-008, US-009: The new export keeps last year's columns (export)
+- [x] US-010: A crypto ledger lists each payment (ledger)
+- [ ] US-010: A crypto ledger balances to the cent (ledger)
+- [x] US-011: A partial refund refunds only that amount (refunds)
+- [ ] US-011: A partial refund mails the guest (refunds)
+- [x] US-013: The staff list shows today's shifts (staff)
+- [ ] US-013: The staff list shows next week (staff)
+- [~] F-01: Walk guest books and pays end to end on staging (needs live run)
+- [x] Fix the flaky clock test (tests)

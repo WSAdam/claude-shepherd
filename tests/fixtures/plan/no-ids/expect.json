@@ -4,7 +4,8 @@
   "stories": [],
   "flows": [],
   "counts": {"stories":0,"baseline":0,"scoped":0,"planned":0,"progress":0,"toverify":0,"verified":0,
-             "stalled":0,"flows":0,"checks":0,"toClick":0},
+             "stalled":0,"flows":0,"checks":0,"toClick":0,
+             "waiting":0,"parked":0,"dropped":0},
   "noId": 2,
   "unlinked": [],
   "orphans": []

@@ -9,7 +9,8 @@
   ],
   "flows": [],
   "counts": {"stories":2,"baseline":0,"scoped":0,"planned":1,"progress":0,"toverify":1,"verified":0,
-             "stalled":0,"flows":0,"checks":3,"toClick":2},
+             "stalled":0,"flows":0,"checks":3,"toClick":2,
+             "waiting":0,"parked":0,"dropped":0},
   "noId": 0,
   "unlinked": [],
   "orphans": []

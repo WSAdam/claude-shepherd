@@ -1,0 +1,10 @@
+{"generic":[],
+ "byProject":{"__KEY__":[
+  {"id":"s1","src":"todo","srcText":"US-001: Paying by card marks the booking paid (checkout)","text":"x","fileDone":true,"done":true,"doneTs":1790000500,"ts":1790000000},
+  {"id":"s2","src":"todo","srcText":"US-009: The old export still opens last year's file (export)","text":"x","fileDone":true,"done":false,"ts":1790000000},
+  {"id":"s3","src":"todo","srcText":"US-010: A crypto ledger lists each payment (ledger)","text":"x","fileDone":true,"done":false,"ts":1790000000},
+  {"id":"s4","src":"todo","srcText":"US-011: A partial refund refunds only that amount (refunds)","text":"x","fileDone":true,"done":false,"ts":1790000000},
+  {"id":"s5","src":"todo","srcText":"US-013: The staff list shows today's shifts (staff)","text":"x","fileDone":true,"done":false,"ts":1790000000},
+  {"id":"s6","src":"todo","srcText":"Fix the flaky clock test (tests)","text":"x","fileDone":true,"done":false,"ts":1790000000}
+ ]},
+ "todoMeta":{"__KEY__":{"cwd":"__ROOT__","mtime":1790000000,"seen":{}}}}

@@ -199,6 +199,9 @@ echo ""
 echo "== node: the Plan view's shipped helpers -- the id a story leads with (plan-lines.tsv), stage chips, check badges, the summary and notes =="
 node "$DIR/plan-view.test.js" || fail=1
 echo ""
+echo "== node: the Plan tab's words for a story that waits, is dropped or is parked -- the chip, the note beside it, the roll-up, the summary, escaped (behavioral, runs the shipped helpers) =="
+node "$DIR/pm-states-view.test.js" || fail=1
+echo ""
 echo "== node: My List lanes -- To do / To verify / All under the import row, Mark all marks the lane, MASTER, Archive, remembered across a reload (real browser) =="
 node "$DIR/worklist-lanes.browser.test.js" || fail=1
 echo ""
@@ -573,6 +576,12 @@ bash "$DIR/checklist-run.test.sh" || fail=1
 echo ""
 echo "== bash: the project plan -- each story's stage from the TODO.md lines that lead with its id and Adam's own My List marks, archive included; read-only; a session reads only its own project (cc-pm.sh) =="
 bash "$DIR/pm.test.sh" || fail=1
+echo ""
+echo "== bash: story states -- _(after ...)_ waits until those are Verified, _(dropped ...)_ and _(parked ...)_ leave the counts; the spec's milestones; the To verify lane with its marks (cc-pm.sh) =="
+bash "$DIR/pm-states.test.sh" || fail=1
+echo ""
+echo "== lua: story states, Lua side -- core.parsePlanStatus clamps them, the card chip leaves dropped and parked stories out, the Plan tab draws them (pure + source pins) =="
+lua "$DIR/pm-states.test.lua" || fail=1
 echo ""
 echo "== lua: a project's plan is its main checkout's -- the stories tab from a subfolder, a worktree, a branch-only copy, a plain folder; a save lands in the file that was loaded (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/plan-root.test.lua" || fail=1

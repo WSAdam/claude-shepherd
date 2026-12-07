@@ -81,6 +81,17 @@ def idnum: sub("^.*-"; "") | tonumber;
 def cut500: if utf8bytelength <= 500 then .
   else . as $s | first(range(500; 0; -1) | $s[0:.] | select(utf8bytelength <= 500)) end;
 
+# The state notes of a story (2026-12-07), each a `_(...)_` in its line: `_(after US-012, F-01)_` waits on
+# those ids; `_(dropped 2026-12-07: why)_` and `_(parked: when ...)_` take it out of the counts (the
+# date and the text after the colon are optional). Anchored, so an edge-state note that merely
+# starts with the word -- `_(dropped connection)_`, `_(after midnight)_` -- is no state.
+def DATERE: "[0-9]{4}-[0-9]{2}-[0-9]{2}";
+def notes: [match("_\\((.*?)\\)_"; "g") | .captures[0].string | trim];
+def statenote($word): first(notes[] | capture("^" + $word + "(?:[ \\t]+(?<on>" + DATERE + "))?[ \\t]*(?::[ \\t]*(?<why>.*))?$")) // null;
+def ordered_unique: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
+def afterids: [notes[] | capture("^[Aa]fter[ \\t]+(?<ids>" + IDRE + "(?:[ \\t]*,[ \\t]*" + IDRE + ")*)[ \\t]*$") | .ids | scan(IDRE)]
+  | ordered_unique;
+
 def parse_stories:
   reduce flines[] as $l ({area: "", fence: false, open: false, out: []};
     if .open and ($l | test("^(?:  |\\t)")) and ($l | test("^[ \\t\\r\\f\\x0B]*$") | not)
@@ -95,7 +106,26 @@ def parse_stories:
   | .out
   | map(select(.text != ""))
   | map(. + {id: (.text | leadids | .[0] // null)})
-  | map(.body = (if .id then (.text | sub(LEADRE; "") | trim) else .text end));
+  | map(.body = (if .id then (.text | sub(LEADRE; "") | trim) else .text end))
+  | map(. + {after: (.text | afterids), dropped: (.text | statenote("[Dd]ropped")), parked: (.text | statenote("[Pp]arked"))});
+
+# The milestone table of spec.md (2026-12-07, for /pm close): a table row whose first cell is M<n>
+# (bold or not) is that milestone; its title is the next cell, its ids every id in the cells after
+# the first. A later row with the same milestone id, and anything in a code fence, is skipped.
+def parse_milestones:
+  reduce flines[] as $l ({fence: false, seen: {}, out: []};
+    if ($l | test("^[ \\t]*(?:```|~~~)")) then .fence = (.fence | not)
+    elif .fence then .
+    elif ($l | test("^[ \\t]*\\|")) then
+      ($l | sub("^[ \\t]*\\|"; "") | sub("\\|[ \\t]*$"; "") | split("|") | map(trim)) as $cells
+      | ($cells[0] | gsub("[*`]"; "") | trim | (capture("^(?<id>M[0-9]{1,3})(?![A-Za-z0-9-])") // null)) as $m
+      | if $m == null or .seen[$m.id] then .
+        else .seen[$m.id] = true
+          | .out += [{id: $m.id, title: (($cells[1] // "") | gsub("[*`]"; "") | trim | cut500),
+                      ids: ([$cells[1:][] | scan("(?<![A-Za-z0-9-])" + IDRE + "(?![A-Za-z0-9])")] | ordered_unique)}]
+        end
+    else . end)
+  | .out;
 
 # The stories that shipped BEFORE the plan was adopted, from `<!-- plan-baseline: US-001..US-140,
 # US-150 -->` comments in the stories file: a set of canonical ids. Such a story with no checks
@@ -205,7 +235,8 @@ def stage_of:
     | ([$r[].last | numbers] | max) as $last
     | {id: $s.id, area: $s.area, text: $s.body, stage: $st.stage, sub: $st.sub, last: $last,
        stalled: ($st.stage == "progress" and $last != null and ($now - $last) >= ($stalledDays * 86400)),
-       rows: [$r[] | {text, box, mark, live, last}]})) as $stories
+       rows: [$r[] | {text, box, mark, live, last}],
+       after: $s.after, dropped: $s.dropped, parked: $s.parked})) as $stories0
 | ($flows0 | map(. as $f
     | ($f.id | canon) as $c
     | [$rows[] | select(.ids | any(. == $c))] as $r
@@ -213,22 +244,60 @@ def stage_of:
     | {id: $f.id, title: $f.title, stories: $f.stories,
        unknown: [$f.stories[] | select((canon as $x | $D[$x] == true) | not)],
        stage: $st.stage, sub: $st.sub, rows: [$r[] | {text, box, mark, live, last}]})) as $flows
-| [$rows[] | select(.ids | any(. as $c | $D[$c] == true or $FD[$c] == true))] as $linked
+# 2026-12-07: a story waits on the ids its _(after ...)_ note names until each is Verified (or shipped
+# before the plan); an id no story or journey declares never is. Dropped beats parked beats waiting.
+# A dropped or parked story leaves every count and the drift; a waiting one is never stalled.
+| (([$flows[] | {key: (.id | canon), value: .stage}] + [$stories0[] | {key: (.id | canon), value: .stage}])
+   | from_entries) as $stageOf
+| ($stories0 | map(
+    ([.after[] | select(canon as $x | ($stageOf[$x] // "") | (. == "verified" or . == "baseline") | not)]) as $w0
+    | (if .stage == "verified" or .stage == "baseline" then [] else $w0 end) as $wait
+    | (if .dropped != null then "dropped" elif .parked != null then "parked"
+       elif ($wait | length) > 0 then "waiting" else "active" end) as $state
+    | (if $state == "dropped" then .dropped elif $state == "parked" then .parked else null end) as $note
+    | {id, area, text, stage, sub, last, stalled: ($state == "active" and .stalled), rows,
+       state: $state, after, waitingOn: $wait,
+       afterUnknown: [.after[] | select(known($D; $FD) | not)],
+       stateNote: (if $note == null then "" else ($note.why // "" | cut500) end),
+       stateDate: (if $note == null then null else $note.on end)})) as $stories
+| [$stories[] | select(.state == "active" or .state == "waiting")] as $counted
+| ($counted | map({key: (.id | canon), value: true}) | from_entries) as $LIVE
+| ($stories | map(select(.state == "dropped") | {key: (.id | canon), value: true}) | from_entries) as $DROP
+| ($stories | map({key: (.id | canon), value: .}) | from_entries) as $byId
+| [$rows[] | select(.ids | any(. as $c | $LIVE[$c] == true or $FD[$c] == true))] as $linked
 | ($rows | map({key: .text, value: true}) | from_entries) as $mainTexts
 | {v: 1, root: $root, at: $now, plan: $plan, mylist: $mylist,
    stories: $stories, flows: $flows,
    counts: {
-     stories: ($stories | length),
-     baseline: ([$stories[] | select(.stage == "baseline")] | length),
-     scoped: ([$stories[] | select(.stage == "scoped")] | length),
-     planned: ([$stories[] | select(.stage == "planned")] | length),
-     progress: ([$stories[] | select(.stage == "progress")] | length),
-     toverify: ([$stories[] | select(.stage == "toverify")] | length),
-     verified: ([$stories[] | select(.stage == "verified")] | length),
-     stalled: ([$stories[] | select(.stalled)] | length),
+     stories: ($counted | length),
+     baseline: ([$counted[] | select(.stage == "baseline")] | length),
+     scoped: ([$counted[] | select(.stage == "scoped")] | length),
+     planned: ([$counted[] | select(.stage == "planned")] | length),
+     progress: ([$counted[] | select(.stage == "progress")] | length),
+     toverify: ([$counted[] | select(.stage == "toverify")] | length),
+     verified: ([$counted[] | select(.stage == "verified")] | length),
+     stalled: ([$counted[] | select(.stalled)] | length),
      flows: ($flows | length),
      checks: ($linked | length),
-     toClick: ([$linked[] | select(.box != " " and .mark != "you")] | length)},
+     toClick: ([$linked[] | select(.box != " " and .mark != "you")] | length),
+     waiting: ([$stories[] | select(.state == "waiting")] | length),
+     parked: ([$stories[] | select(.state == "parked")] | length),
+     dropped: ([$stories[] | select(.state == "dropped")] | length)},
+   afterUnknown: [$stories[] | select(.state != "dropped") | . as $s | .afterUnknown[] | {id: ., story: $s.id}],
+   milestones: (if $plan != "ok" then [] else [$specraw | parse_milestones[] | .ids as $ids
+     | {id, title,
+        stories: [$ids[] | canon as $x | select($D[$x] == true) | $byId[$x].id],
+        flows: [$ids[] | select(canon as $x | $D[$x] != true and $FD[$x] == true)],
+        unknown: [$ids[] | select(planpfx($P)) | select(known($D; $FD) | not)],
+        short: [$ids[] | ($byId[canon] // null) | select(. != null)
+                | select((.state == "active" or .state == "waiting") and .stage != "verified" and .stage != "baseline")
+                | .id]}] end),
+   # the To verify lane (2026-12-07, for /pm verify --walk): every line ticked in TODO.md ([x] or [~])
+   # that My List does not hold as checked off by the user nor as cleared, in file order; a line
+   # that serves only dropped stories is left out
+   toVerify: [$rows[] | select(.box != " " and (.mark == "none" or .mark == "run"))
+     | select((.ids | length) == 0 or ((.ids | all($DROP[.] == true)) | not))
+     | {text, box, live, mark, ids: .rawids}],
    noId: (if $plan == "none" then [] else [$all[] | select(.id == null) | .text] end),
    unlinked: [$rows[] | select(.box == " " and $firstN != null and .n > $firstN
                                and ((.rawids | any(planpfx($P))) | not)) | .text],
@@ -245,7 +314,7 @@ def stage_of:
 # ---- the words version, from the record above -----------------------------------------------
 PM_WORDS='
 def stagename: {scoped: "Scoped", planned: "Planned", progress: "In progress", toverify: "To verify",
-                verified: "Verified", baseline: "Shipped before plan"}[.] // .;
+                verified: "Verified", baseline: "Shipped before plan", dropped: "Dropped", parked: "Parked"}[.] // .;
 def subname: if . == "live" then " · needs live run" elif . == "run" then " · by run" else "" end;
 def cut($n): if length > $n then .[0:$n - 1] + "…" else . end;
 def pad($n): if length >= $n then . else . + (" " * ($n - length)) end;
@@ -255,21 +324,27 @@ elif .plan == "no-ids" then
   "\(.root) has user stories but none carries an id (\(.noId | length) stories), so there is no plan to track.\nRun /pm init to adopt them."
 else
   . as $d
-  | ([.stories[] | {key: .id, value: .stage}] | from_entries) as $stageOf
+  | ([.stories[] | {key: .id, value: (if .state == "dropped" or .state == "parked" then .state else .stage end)}]
+     | from_entries) as $stageOf
+  | [.stories[] | select(.state != "dropped" and .state != "parked")] as $counted
   | ["Plan: \(.root)",
      "\(.counts.stories) stories · \(.counts.verified) verified · \(.counts.toverify) to verify · \(.counts.progress) in progress · \(.counts.planned) planned · \(.counts.scoped) scoped"
        + (if .counts.baseline > 0 then " · \(.counts.baseline) shipped before the plan" else "" end)
-       + (if .counts.stalled > 0 then " · \(.counts.stalled) stalled" else "" end),
+       + (if .counts.stalled > 0 then " · \(.counts.stalled) stalled" else "" end)
+       + (if (.counts.waiting // 0) > 0 then " · \(.counts.waiting) waiting" else "" end)
+       + (if (.counts.parked // 0) > 0 then " · \(.counts.parked) parked" else "" end)
+       + (if (.counts.dropped // 0) > 0 then " · \(.counts.dropped) dropped" else "" end),
      (if .mylist == "ok" then "My List: \(.counts.toClick) of \(.counts.checks) checks wait on your click"
       elif .mylist == "not-enrolled" then "My List: this project is not in My List, so nothing can read Verified (import its TODO.md there)"
       elif .mylist == "unreadable" then "My List: cc-worklist.json could not be read, so nothing reads Verified"
       else "My List: no cc-worklist.json (Shepherd has never run here), so nothing reads Verified" end),
      ""]
-    + ([.stories[].area] | reduce .[] as $a ([]; if any(.[]; . == $a) then . else . + [$a] end)
+    + ([$counted[].area] | reduce .[] as $a ([]; if any(.[]; . == $a) then . else . + [$a] end)
        | map(. as $area
            | [(if $area == "" then "General" else $area end)]
-             + [$d.stories[] | select(.area == $area)
-                | "  \(.id | pad(8)) \((.stage | stagename) + (.sub | subname) | pad(28)) "
+             + [$counted[] | select(.area == $area)
+                | "  \(.id | pad(8)) \((.stage | stagename) + (.sub | subname)
+                     + (if .state == "waiting" then " · waiting on " + (.waitingOn | join(", ")) else "" end) | pad(28)) "
                   + "\([.rows[] | select(.box != " ")] | length)/\(.rows | length) ticked, \([.rows[] | select(.mark == "you")] | length) ✔"
                   + (if .stalled then "  (stalled \((($d.at - .last) / 86400) | floor)d)" else "" end)
                   + "  " + (.text | cut(70))]
@@ -281,6 +356,25 @@ else
               + ([.stories[] | . + " " + (($stageOf[.] // "unknown") | stagename)] | join(", ")) + "]"]
          + [""]
        else [] end)
+    # 2026-12-07: parked stories are listed so one can be brought back (drop the note); dropped ones say why
+    + ([.stories[] | select(.state == "parked")] as $p
+       | if ($p | length) > 0 then ["Parked (out of next and the counts; remove the note to bring one back)"]
+           + [$p[] | "  \(.id | pad(8)) \(if .stateNote != "" then .stateNote else "no condition given" end | cut(60))  \(.text | cut(50))"] + [""]
+         else [] end)
+    + ([.stories[] | select(.state == "dropped")] as $x
+       | if ($x | length) > 0 then ["Dropped"]
+           + [$x[] | "  \(.id | pad(8)) \([.stateDate, (if .stateNote != "" then .stateNote else null end)] | map(strings) | join(": ") | cut(70))"] + [""]
+         else [] end)
+    + (if ((.milestones // []) | length) > 0 then
+         ["Milestones"]
+         + [.milestones[] | . as $m
+            | ([$m.stories[] | select(($stageOf[.] // "") != "dropped" and ($stageOf[.] // "") != "parked")]) as $in
+            | "  \($m.id | pad(8)) \("\([$in[] | select($stageOf[.] == "verified" or $stageOf[.] == "baseline")] | length)/\($in | length) verified" | pad(16)) \($m.title | cut(50))"
+              + (if ($m.short | length) > 0 then "  (short: " + ($m.short | join(", ")) + ")" else "" end)
+              + (if ($m.unknown | length) > 0 then "  (unknown: " + ($m.unknown | join(", ")) + ")" else "" end)]
+         + [""]
+       else [] end)
+    + [(.afterUnknown // [])[] | "\(.story) waits on \(.id), which no story declares"]
     + (if (.orphans | length) > 0 then ["Checks naming an id no story declares: " + ([.orphans[].id] | unique | join(", "))] else [] end)
     + (if (.dupes | length) > 0 then ["Ids declared by more than one story: " + (.dupes | unique | join(", "))] else [] end)
     + (if (.noId | length) > 0 then ["Stories with no id: \(.noId | length)"] else [] end)
@@ -343,10 +437,12 @@ fi
 SF="$PROOT/spec/product/user-stories.md"
 FF="$PROOT/spec/product/flows.md"
 TF="$PROOT/TODO.md"
+SPF="$PROOT/spec/product/spec.md"
 PLANFILE=no; [ -f "$SF" ] && PLANFILE=yes
 [ -f "$SF" ] || SF=/dev/null
 [ -f "$FF" ] || FF=/dev/null
 [ -f "$TF" ] || TF=/dev/null
+[ -f "$SPF" ] || SPF=/dev/null
 
 # every worktree but the main checkout that has a TODO.md, as {branch, root, todo} records
 branch_stream() {
@@ -407,7 +503,7 @@ HINT="$(printf '%s' "$PROOT" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')"
 
 OUT="$(jq -n -c --arg root "$PROOT" --arg hint "$HINT" --arg planfile "$PLANFILE" --arg mylist0 "$ML" \
   --argjson now "$NOW" --argjson stalledDays "$SD" \
-  --rawfile storiesraw "$SF" --rawfile flowsraw "$FF" --rawfile todoraw "$TF" \
+  --rawfile storiesraw "$SF" --rawfile flowsraw "$FF" --rawfile todoraw "$TF" --rawfile specraw "$SPF" \
   --slurpfile store "$WLF" --slurpfile arch "$ARF" --slurpfile branches <(branch_stream) \
   "$PM_DEFS$PM_STATUS")" || refuse "couldn't read the plan's files"
 [ -n "$OUT" ] || refuse "couldn't read the plan's files"

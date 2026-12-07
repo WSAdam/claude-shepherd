@@ -17032,7 +17032,10 @@ M.PLAN_MARKS = { you = true, run = true, none = true, gone = true }
 M.PLAN_STATES = { ok = true, none = true, ["no-ids"] = true }
 M.PLAN_MYLIST = { ok = true, ["not-enrolled"] = true, ["no-store"] = true, unreadable = true }
 M.PLAN_COUNTS = { "stories", "baseline", "scoped", "planned", "progress", "toverify", "verified",
-                  "stalled", "flows", "checks", "toClick" }
+                  "stalled", "flows", "checks", "toClick", "waiting", "parked", "dropped" }
+-- 2026-12-07 (mining round 5): a story's state from its _(after ...)_ / _(dropped ...)_ / _(parked ...)_
+-- note. Not a stage: a waiting story keeps its derived stage; dropped and parked leave the counts.
+M.PLAN_STORY_STATES = { active = true, waiting = true, parked = true, dropped = true }
 M.PLAN_MAX_STORIES = 2000
 M.PLAN_MAX_ROWS = 200
 do
@@ -17062,6 +17065,23 @@ do
     local stage = M.PLAN_STAGES[o.stage] and o.stage or nil
     return stage, (stage and M.PLAN_SUBS[o.sub] and o.sub or nil)
   end
+  -- ids only (each one a whole id), at most 50: they reach the webview as chips
+  local function idList(t)
+    local out = {}
+    if type(t) ~= "table" then return out end
+    for _, v in ipairs(t) do
+      if #out < 50 and isId(v) then out[#out + 1] = v end
+    end
+    return out
+  end
+  local function note(v)
+    if type(v) ~= "string" then return "" end
+    return utf8trunc(v, 500)
+  end
+  local function day(v)
+    if type(v) == "string" and v:match("^%d%d%d%d%-%d%d%-%d%d$") then return v end
+    return nil
+  end
 
   function M.parsePlanStatus(text)
     if type(text) ~= "string" or text == "" or not M.json then return nil end
@@ -17074,7 +17094,10 @@ do
       if type(s) == "table" and isId(s.id) and #out.stories < M.PLAN_MAX_STORIES then
         local stage, sub = staged(s)
         out.stories[#out.stories + 1] = { id = s.id, area = str(s.area), text = str(s.text), stage = stage, sub = sub,
-          stalled = s.stalled == true, last = tonumber(s.last), rows = rows(s.rows) }
+          stalled = s.stalled == true, last = tonumber(s.last), rows = rows(s.rows),
+          state = M.PLAN_STORY_STATES[s.state] and s.state or "active", after = idList(s.after),
+          waitingOn = idList(s.waitingOn), afterUnknown = idList(s.afterUnknown),
+          stateNote = note(s.stateNote), stateDate = day(s.stateDate) }
       end
     end
     for _, f in ipairs(type(d.flows) == "table" and d.flows or {}) do
@@ -17095,6 +17118,13 @@ do
     for _, b in ipairs(type(d.onBranch) == "table" and d.onBranch or {}) do
       if type(b) == "table" and #out.onBranch < 100 then
         out.onBranch[#out.onBranch + 1] = { branch = str(b.branch), count = tonumber(b.count) or 0, ids = strings(b.ids) }
+      end
+    end
+    -- 2026-12-07: stories waiting on an id no story or journey declares
+    out.afterUnknown = {}
+    for _, o in ipairs(type(d.afterUnknown) == "table" and d.afterUnknown or {}) do
+      if type(o) == "table" and isId(o.id) and isId(o.story) and #out.afterUnknown < 500 then
+        out.afterUnknown[#out.afterUnknown + 1] = { id = o.id, story = o.story }
       end
     end
     return out
@@ -17132,13 +17162,18 @@ function M.planBadge(plan, now, stalledDays)
   local days = tonumber(stalledDays)
   if not days or days < 1 then days = M.PLAN_STALLED_DAYS end
   local n = { scoped = 0, planned = 0, progress = 0, toverify = 0, verified = 0 }
-  local total, stalled = 0, {}
+  local total, stalled, waiting, parked = 0, {}, 0, 0
   for _, s in ipairs(plan.stories) do
-    if type(s) == "table" and n[s.stage] ~= nil then
+    -- 2026-12-07: a dropped or parked story is out of the chip; a waiting one counts but never stalls
+    if type(s) == "table" and s.state == "parked" then parked = parked + 1 end
+    if type(s) == "table" and n[s.stage] ~= nil and s.state ~= "dropped" and s.state ~= "parked" then
       total = total + 1
       n[s.stage] = n[s.stage] + 1
+      if s.state == "waiting" then waiting = waiting + 1 end
       local last = tonumber(s.last)
-      if s.stage == "progress" and last and (now - last) >= days * 86400 then stalled[#stalled + 1] = tostring(s.id) end
+      if s.stage == "progress" and s.state ~= "waiting" and last and (now - last) >= days * 86400 then
+        stalled[#stalled + 1] = tostring(s.id)
+      end
     end
   end
   if total == 0 then return nil end
@@ -17154,6 +17189,8 @@ function M.planBadge(plan, now, stalledDays)
   local parts = { n.verified .. " of " .. total .. " stories verified" }
   local function add(k, word) if n[k] > 0 then parts[#parts + 1] = n[k] .. " " .. word end end
   add("toverify", "to verify"); add("progress", "in progress"); add("planned", "planned"); add("scoped", "scoped")
+  if waiting > 0 then parts[#parts + 1] = waiting .. " waiting" end
+  if parked > 0 then parts[#parts + 1] = parked .. " parked" end
   local tip = "Plan: " .. table.concat(parts, " · ") .. "."
   if #stalled > 0 then
     tip = tip .. " Stalled " .. days .. "+ days: " .. table.concat(stalled, ", ", 1, math.min(#stalled, 8))

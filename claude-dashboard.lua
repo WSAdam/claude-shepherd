@@ -15118,6 +15118,9 @@ local HTML = [[
   #d-stories .pl-chip.pl-progress { color:var(--accent-text); border-color:var(--accent-text); }
   #d-stories .pl-chip.pl-toverify { color:var(--warn); border-color:var(--warn); }
   #d-stories .pl-chip.pl-verified { color:var(--ok); border-color:var(--ok); }
+  #d-stories .pl-chip.pl-dropped { text-decoration:line-through; }
+  #d-stories .pl-chip.pl-parked { font-style:italic; }
+  #d-stories .pl-snote { flex:1 1 auto; min-width:0; font-size:10px; color:var(--muted); overflow-wrap:anywhere; }
   #d-stories .pl-count { flex:none; font-size:10px; color:var(--muted); margin-left:6px; white-space:nowrap; }
   #d-stories .us-row.pl-dim .us-txt { color:var(--muted); }
   #d-stories .us-row { flex-wrap:wrap; }
@@ -17975,6 +17978,8 @@ local HTML = [[
     var PLAN = { key:null, data:null, open:{} };
     var PLAN_STAGE = { scoped:"Scoped", planned:"Planned", progress:"In progress", toverify:"To verify", verified:"Verified", baseline:"Shipped before plan" };
     var PLAN_SUB = { live:"needs live run", run:"by run" };
+    // 2026-12-07 (mining round 5): a story's state from its _(after|dropped|parked ...)_ note (cc-pm.sh)
+    var PLAN_STATE = { waiting:"waiting on", parked:"Parked", dropped:"Dropped" };
     function planArr(x){
       return Array.isArray(x) ? x : [];
     }
@@ -17995,11 +18000,36 @@ local HTML = [[
     function planChipHtml(o, toggle){
       var st = o ? o.stage : null;
       if(typeof st !== "string" || !PLAN_STAGE.hasOwnProperty(st)) return "";
-      var words = PLAN_STAGE[st];
-      if(typeof o.sub === "string" && PLAN_SUB.hasOwnProperty(o.sub)) words += " · " + PLAN_SUB[o.sub];
-      if(o.stalled === true) words += " · stalled";
-      return '<span class="pl-chip pl-' + st + (toggle ? " pl-toggle" : "") + '"'
+      var words = PLAN_STAGE[st], cls = st;
+      if(o.state === "dropped" || o.state === "parked"){
+        // 2026-12-07: dropped or parked says so instead of a stage (and is never stalled)
+        words = PLAN_STATE[o.state]; cls = o.state;
+      } else {
+        if(typeof o.sub === "string" && PLAN_SUB.hasOwnProperty(o.sub)) words += " · " + PLAN_SUB[o.sub];
+        // a waiting story keeps its derived stage and names what it waits on (three ids at most)
+        var wo = Array.isArray(o.waitingOn) ? o.waitingOn : [];
+        if(o.state === "waiting" && wo.length){
+          words += " · " + PLAN_STATE.waiting + " " + wo.slice(0, 3).join(", ") + (wo.length > 3 ? " +" + (wo.length - 3) : "");
+        }
+        if(o.stalled === true) words += " · stalled";
+      }
+      return '<span class="pl-chip pl-' + cls + (toggle ? " pl-toggle" : "") + '"'
         + (toggle ? ' data-plan="' + esc(o.id) + '" title="Show or hide its checks"' : '') + '>' + esc(words) + '</span>';
+    }
+    // Beside a dropped story its date and why; beside a parked one the "when" that brings it back.
+    function planStateNote(o){
+      if(!o) return "";
+      var why = typeof o.stateNote === "string" ? o.stateNote : "";
+      if(o.state === "dropped"){
+        var on = typeof o.stateDate === "string" ? o.stateDate : "";
+        return (on && why) ? on + ": " + why : (on || why);
+      }
+      if(o.state === "parked") return why || "no condition given";
+      return "";
+    }
+    // Whether a story counts toward its area's roll-up: tracked work, not dropped or parked.
+    function planCounted(o){
+      return !!o && typeof o.stage === "string" && o.stage !== "baseline" && o.state !== "dropped" && o.state !== "parked";
     }
     // "2/3 ticked · 1 ✔": checks ticked in TODO.md, and how many of them you checked off yourself.
     function planCountText(o){
@@ -18044,6 +18074,7 @@ local HTML = [[
       add(c.verified, "verified"); add(c.toverify, "to verify"); add(c.progress, "in progress");
       add(c.planned, "planned"); add(c.scoped, "scoped"); add(c.baseline, "shipped before the plan");
       add(c.stalled, "stalled");
+      add(c.waiting, "waiting"); add(c.parked, "parked"); add(c.dropped, "dropped");
       return parts.join(" · ");
     }
     // What needs saying under the summary: what waits on you, then what has drifted.
@@ -18067,6 +18098,9 @@ local HTML = [[
       var seen = {}, ids = [];
       planArr(d.orphans).forEach(function(o){ var id = o ? o.id : ""; if(id && !seen.hasOwnProperty(id)){ seen[id] = true; ids.push(id); } });
       if(ids.length) out.push("Checks name an id no story declares: " + ids.join(", "));
+      planArr(d.afterUnknown).forEach(function(w){
+        if(w && w.id && w.story) out.push(w.story + " waits on " + w.id + ", which no story declares");
+      });
       var dupes = planArr(d.dupes);
       if(dupes.length) out.push("Declared by more than one story: " + dupes.join(", "));
       if(noId) out.push(noId + (noId === 1 ? " story has no id" : " stories have no id"));
@@ -18186,11 +18220,12 @@ local HTML = [[
       areas.forEach(function(a){ if(byArea[a] === undefined){ byArea[a] = groups.length; groups.push({ area:a, items:[] }); } });
       if(!groups.length){ groups.push({ area:"", items:[] }); }
       groups.forEach(function(g){
-        // an area's roll-up: its tracked stories (the baseline isn't work), and how many are verified
+        // an area's roll-up: its tracked stories (the baseline isn't work; dropped and parked aren't
+        // counted, 2026-12-07), and how many are verified
         var tot = 0, ver = 0;
         g.items.forEach(function(blk){
           var gp = planFor(storyLeadId(blk.text));
-          if(gp && gp.stage && gp.stage !== "baseline"){ tot++; if(gp.stage === "verified") ver++; }
+          if(planCounted(gp)){ tot++; if(gp.stage === "verified") ver++; }
         });
         html += '<div class="us-grp">' + (g.area ? esc(g.area) : "General")
           + (tot ? ' <span class="pl-roll">' + ver + '/' + tot + ' verified</span>' : '') + '</div>';
@@ -18200,13 +18235,15 @@ local HTML = [[
           } else {
             var warn = !storyWellFormed(blk.text) ? ' <span class="us-warn" title="Convention: As a &lt;role&gt;, I want &lt;capability&gt;, so that &lt;benefit&gt; — the &quot;so that&quot; is required">⚠</span>' : '';
             // the id is its own chip (the text is edited whole, id included); the stage chip opens the checks
-            var lead = storyLeadId(blk.text), ps = planFor(lead);
-            html += '<div class="us-row' + (ps && ps.stage === "baseline" ? " pl-dim" : "") + '" data-sid="' + esc(blk.id) + '" title="Double-click to edit">'
+            var lead = storyLeadId(blk.text), ps = planFor(lead), sNote = planStateNote(ps);
+            var dim = ps && (ps.stage === "baseline" || ps.state === "dropped" || ps.state === "parked");
+            html += '<div class="us-row' + (dim ? " pl-dim" : "") + '" data-sid="' + esc(blk.id) + '" title="Double-click to edit">'
               + (lead ? '<span class="us-id">' + esc(lead) + '</span>' : '')
               + '<span class="us-txt">' + esc(lead ? storyBody(blk.text) : (blk.text || "")) + '</span>' + warn
               + '<button class="us-del" data-del="' + esc(blk.id) + '" title="Delete">✕</button>'
               // its own line under the text: the panel is narrow, and a chip beside the text squeezed it
-              + (ps ? '<div class="pl-meta">' + planChipHtml(ps, true) + '<span class="pl-count">' + esc(planCountText(ps)) + '</span></div>' : '')
+              + (ps ? '<div class="pl-meta">' + planChipHtml(ps, true) + '<span class="pl-count">' + esc(planCountText(ps)) + '</span>'
+                  + (sNote ? '<span class="pl-snote">' + esc(sNote) + '</span>' : '') + '</div>' : '')
               + '</div>';
             if(ps && PLAN.open.hasOwnProperty(lead)){ html += planChecksHtml(ps); }
           }
@@ -18221,6 +18258,7 @@ local HTML = [[
           if(!f || !f.id) return;
           var crossed = planArr(f.stories).map(function(id){
             var fp = planFor(id), st = fp ? fp.stage : null;
+            if(fp && (fp.state === "dropped" || fp.state === "parked")){ return esc(id) + " " + esc(PLAN_STATE[fp.state]); }
             return esc(id) + " " + esc((st && PLAN_STAGE.hasOwnProperty(st)) ? PLAN_STAGE[st] : "unknown");
           }).join(", ");
           html += '<div class="pl-flow"><span class="us-id">' + esc(f.id) + '</span><span class="us-txt">' + esc(f.title) + '</span>'
