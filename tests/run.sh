@@ -94,6 +94,9 @@ echo ""
 echo "== bash: ready-to-merge requests (cc-merge.sh) =="
 bash "$DIR/merge.test.sh" || fail=1
 echo ""
+echo "== bash: a Not yet carrying line notes on the review's diff reaches the unit whole (cc-merge.sh) =="
+bash "$DIR/review-delta.test.sh" || fail=1
+echo ""
 echo "== bash: batch driving (cc-fleet.sh) =="
 bash "$DIR/fleet.test.sh" || fail=1
 echo ""
@@ -168,6 +171,12 @@ node "$DIR/tile-press.browser.test.js" || fail=1
 echo ""
 echo "== node: the merge review keeps its buttons in view in a real browser (skips without Playwright) =="
 node "$DIR/merge-review.browser.test.js" || fail=1
+echo ""
+echo "== node: the merge review after a Not yet -- the delta leads, line notes, seen marks, every string escaped (behavioral, runs the shipped renderers) =="
+node "$DIR/review-delta.test.js" || fail=1
+echo ""
+echo "== node: the merge review after a Not yet in a real browser -- the delta leads, a note under its line, the buttons on screen (skips without Playwright) =="
+node "$DIR/review-delta.browser.test.js" || fail=1
 echo ""
 echo "== node: hiding the detail panel's chrome, and the gate bringing it back (real browser) =="
 node "$DIR/detail-chrome.browser.test.js" || fail=1
@@ -324,6 +333,12 @@ HOME="$(mktemp -d)" lua "$DIR/fleet.test.lua" || fail=1
 echo ""
 echo "== lua: ready to merge -- review, one merge per repo, Not yet (behavioral, stubbed hs + git) =="
 HOME="$(mktemp -d)" lua "$DIR/merge-request.test.lua" || fail=1
+echo ""
+echo "== lua: the merge review after a Not yet -- the delta and the diff parsed, the real git lines, line notes as one note (pure core) =="
+lua "$DIR/review-delta.test.lua" || fail=1
+echo ""
+echo "== lua: the merge review after a Not yet -- diffs as background tasks, seen marks and notes saved, Not yet carries them (behavioral, stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/review-delta-wiring.test.lua" || fail=1
 echo ""
 echo "== lua: token totals -- each message once, subagents included, 1-hour cache priced (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/usage-totals.test.lua" || fail=1

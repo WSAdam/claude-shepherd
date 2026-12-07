@@ -49,6 +49,16 @@ assert_eq "commit project name is esc()'d"       "yes" "$(has 'esc(r.name')"
 # an approval card's change (2026-11-19, round 4 #3): an Edit / Write's text is anyone's
 # (tests/change-diff.test.js runs the real changeDiffHtml)
 assert_eq "a pending change's diff lines are esc()'d" "yes" "$(has 'esc(r.t + " " + r.s)')"
+# the merge review's diff (2026-12-07, mining round 5 #7 + #8): paths, code and a rename's old path
+# are the unit's; line notes are Adam's typing (tests/review-delta.test.js runs the real renderers)
+assert_eq "a review diff's file path is esc()'d"      "yes" "$(has "<span class=\"rv-path\">' + esc(path)")"
+assert_eq "a review diff's renamed-from path is esc()'d" "yes" "$(has "'<span class=\"rv-from\">← ' + esc(f.from)")"
+assert_eq "a review diff's status letter is esc()'d"  "yes" "$(has "'<span class=\"rv-st\">' + esc(f.st || \"M\")")"
+assert_eq "a review diff's code line is esc()'d"      "yes" "$(has "esc((k === \"+\" || k === \"-\") ? k + t : \" \" + t)")"
+assert_eq "a review diff's hunk header is esc()'d"    "yes" "$(has "'<div class=\"rv-l rv-hunk\">' + esc(t)")"
+assert_eq "a line note under its line is esc()'d"     "yes" "$(has "'<div class=\"rv-note\">✎ ' + esc(note.text)")"
+assert_eq "a line note in the notes list is esc()'d"  "yes" "$(has "'</span> — ' + esc(n.text)")"
+assert_eq "a line note's place in the list is esc()'d" "yes" "$(has "'<div class=\"rv-nl\"><span class=\"rv-nl-at\">' + esc(String(n.path)")"
 # (2026-11-19: pinned links' chips went with them -- REQUIREMENT CHANGE)
 # overlap radar (2026-09-29): its lines carry branch and file names, which anyone can pick
 assert_eq "an Instances row's overlap line is esc()'d"      "yes" "$(has 'esc(im.overlap)')"

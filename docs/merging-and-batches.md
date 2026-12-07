@@ -100,6 +100,51 @@ The detail panel (or **Review** in the Instances view) shows the session's summa
 reports, how far ahead of main it is and whether main moved on, the commits, the changed files,
 and **Full diff**.
 
+#### After a Not yet: only what changed since
+
+When you answer **Not yet** and the unit asks again, the review leads with **only what changed
+since your Not yet**: *Since your Not yet (abc1234 → def5678): 2 files changed*, and that diff
+right under the summary. `cc-merge.sh` remembers the commit you said Not yet to
+(`~/.claude/cc-merge/<key>.notyet`), and Shepherd diffs it against the unit's head now. If the unit
+rebased in between, the old commit isn't in its history any more, so the delta keeps to the files
+the branch itself changes, and says so (main's own edits to those files can still show). If the unit
+asked again on the very same commit, the line says nothing changed. **Full diff** is still one
+click away and opens at the bottom of the review; click it again to close it.
+
+Both diffs run as background `git` tasks and arrive numbered, so a long diff never freezes the
+panel. The review reads up to 200 KB of diff and draws up to 3000 lines; a file past that says how
+many lines it left out.
+
+#### Seen marks
+
+Each file in either diff has a **seen** box. Tick it and the file folds to its header, so a long
+review can be worked through. The mark is tied to the file's content at the head: if the unit
+changes that file again, its next review draws it again and says *changed since you marked it
+seen*. A mark set in the delta holds in the full diff, and the other way round. The marks are kept
+per unit, across Not yets, in Shepherd's own `~/.claude/cc-merge/<key>.review.json`, and are
+dropped when the unit merges (or its session ends).
+
+#### Line notes
+
+Click any line of a diff to write a note on it: the box opens under the line, **Enter** adds the
+note, **Esc** cancels. Notes show under their lines and are listed at the top of the review, each
+with ✕ to remove it, and **Not yet** shows how many it will carry. **Not yet** sends them with your
+typed note as **one** message, through the same decision file as always (no new path, no
+keystrokes). The unit reads:
+
+```
+NOT YET: Nearly there.
+src/app.lua:11 (removed line) -- why did this check go?
+src/app.lua:12 -- rename the helper
+src/util.lua:30 -- this can be nil
+```
+
+Your typed note comes first, then one `path:line -- note` line per note, in file and line order.
+The line is the file's line at the head the review showed; a note on a removed line uses the old
+file's number and says *(removed line)*. Up to 60 notes, 500 characters each, and 4000 characters
+for the whole message; past that, whole lines are left off and the last line says how many. Once
+sent, the notes are cleared; the seen marks stay for the unit's next ask.
+
 ### Merge gates: Shepherd runs the tests itself
 
 Everything else in the review is checked with Shepherd's own git; the test line is the session's
@@ -433,8 +478,8 @@ display only**: readiness, the card line, **Needs you** and a batch's delegated 
    `done` again, or reports *blocked* if it isn't the unit's to fix.
 
 Merges in one repo run **one at a time, in the order you clicked**. The rest show
-*queued (next in line)* and start on their own. **Not yet** sends your note back, and the unit
-stays in its worktree.
+*queued (next in line)* and start on their own. **Not yet** sends your note back, with any
+[line notes](#line-notes) you wrote on the diff, and the unit stays in its worktree.
 
 ### Your Merge click carries the merge
 

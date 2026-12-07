@@ -3271,6 +3271,281 @@ function M.mergeLine(v)
   return nil
 end
 
+-- ---- The merge review after a Not yet, and line notes on its diff (2026-12-07) -------------
+-- Mining round 5 picks #7 and #8 (humanlayer's per-version "reviewed" marks; line notes sent back
+-- as one prompt in parallel-code, orca and vibe-kanban). When Adam answers Not yet, cc-merge.sh
+-- leaves <key>.notyet naming the commit he said it to. The unit's NEXT request then leads with
+-- only what changed since that commit (M.reviewSince + M.reviewDeltaCmd), the full diff one click
+-- away (M.mergeDiffCmd). Both run as background tasks and come back parsed (M.parseUnifiedDiff)
+-- so the panel draws numbered lines Adam can click to write a note, and per-file seen marks tied
+-- to each file's blob at the head: a file that changes again reads as unseen again. The marks and
+-- notes live in Shepherd's own <key>.review.json (M.parseReviewState / M.encodeReviewState), kept
+-- per unit until the merge; Not yet sends the notes as ONE note (M.reviewHoldNote) through the
+-- decision file it always used -- no new delivery path, no keystrokes.
+M.REVIEW_DIFF_BYTES = 200000    -- of git's output read (the old Full diff's cap)
+M.REVIEW_DIFF_LINES = 3000      -- lines drawn; the rest of a file is counted, not drawn
+M.REVIEW_NOTE_CHARS = 500       -- one line note
+M.REVIEW_NOTES_MAX = 60
+M.REVIEW_SEEN_MAX = 2000
+M.MERGE_HOLD_NOTE_CHARS = 4000  -- the whole Not yet note: typed note + line notes (cc-merge.sh reads this much)
+
+-- A commit or blob id we can put on a git command line unquoted.
+local function reviewHexId(s)
+  return type(s) == "string" and #s >= 7 and #s <= 64 and s:match("^%x+$") ~= nil
+end
+
+-- cc-merge.sh's <key>.notyet -> { worktree, commonDir, branch, head, at }, or nil. A session's
+-- script wrote it, so it's data: the head must be a plain commit id, the paths absolute.
+function M.parseNotYet(raw)
+  if type(raw) ~= "string" then return nil end
+  local ok, t = pcall(function() return M.json.decode(raw) end)
+  if not ok or type(t) ~= "table" then return nil end
+  if type(t.worktree) ~= "string" or t.worktree:sub(1, 1) ~= "/" then return nil end
+  if type(t.commonDir) ~= "string" or t.commonDir:sub(1, 1) ~= "/" then return nil end
+  if type(t.branch) ~= "string" or t.branch == "" or not reviewHexId(t.head) then return nil end
+  return { worktree = M.normDir(t.worktree), commonDir = M.normDir(t.commonDir), branch = t.branch,
+           head = t.head:lower(), at = tonumber(t.at) }
+end
+
+-- Does this Not yet record belong to this request (same worktree, repo and branch), and what does
+-- the review lead with: { from, to } (the Not yet commit and the head now), { same = true } when
+-- the unit asked again on the very commit, nil when there's nothing to compare.
+function M.reviewSince(req, ny, sha)
+  if type(req) ~= "table" or req.phase ~= "requested" or type(ny) ~= "table" then return nil end
+  if not reviewHexId(sha) or not reviewHexId(ny.head) then return nil end
+  if M.normDir(ny.worktree) ~= M.normDir(req.worktree) or M.normDir(ny.commonDir) ~= M.normDir(req.commonDir)
+     or ny.branch ~= req.branch then
+    return nil
+  end
+  local a, b = ny.head:lower(), sha:lower()
+  local same = a:sub(1, #b) == b or b:sub(1, #a) == a
+  return { from = a, to = b, same = same or nil }
+end
+
+local function reviewSq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+-- --full-index: every file's blob id in full, so a seen mark compares the same way in both views
+local REVIEW_DIFF_OPTS = " -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --full-index"
+  .. " --src-prefix=a/ --dst-prefix=b/ "
+
+-- The full diff the review shows on a click: base...head (the head's id when known, else the branch).
+function M.mergeDiffCmd(req, sha)
+  local G = M.GIT .. " --git-dir=" .. reviewSq(req.commonDir)
+  local tip = reviewHexId(sha) and sha or req.branch
+  return G .. REVIEW_DIFF_OPTS .. req.base .. "..." .. tip .. " 2>/dev/null | head -c " .. M.REVIEW_DIFF_BYTES
+end
+
+-- What changed since the Not yet: a plain diff of the two heads when the new one grew from the old
+-- ("@@mode linear"). A unit that rebased has a new history: the two heads' diff would carry
+-- main's changes too, so it keeps to the files the branch itself changes ("@@mode rebased"; main's
+-- edits to those same files can still show). A Not yet commit git no longer has: "@@mode missing".
+-- nil when either id isn't a plain commit id. Refs were validated by parseMergeRequest.
+function M.reviewDeltaCmd(req, from, to)
+  if not reviewHexId(from) or not reviewHexId(to) then return nil end
+  local G = M.GIT .. " --git-dir=" .. reviewSq(req.commonDir)
+  return "{ if ! " .. G .. " cat-file -e '" .. from .. "^{commit}' 2>/dev/null; then echo '@@mode missing'; "
+    .. "elif " .. G .. " merge-base --is-ancestor " .. from .. " " .. to .. " 2>/dev/null; then echo '@@mode linear'; "
+    .. G .. REVIEW_DIFF_OPTS .. from .. " " .. to .. " 2>/dev/null; "
+    .. "else echo '@@mode rebased'; " .. G .. " diff --name-only --no-renames -z " .. req.base .. "..." .. to
+    -- env: M.GIT starts with an assignment, which xargs can't run as a command
+    .. " 2>/dev/null | xargs -0 env " .. G .. REVIEW_DIFF_OPTS .. from .. " " .. to .. " -- 2>/dev/null; fi; }"
+    .. " | head -c " .. M.REVIEW_DIFF_BYTES
+end
+
+-- A path git C-quoted (a quote, a backslash or a control character in it), unquoted; git's
+-- trailing tab after a name with a space dropped.
+local function diffUnquote(s)
+  s = tostring(s or ""):gsub("\t$", "")
+  if s:sub(1, 1) == '"' and s:sub(-1) == '"' and #s >= 2 then
+    local esc = { n = "\n", t = "\t", ['"'] = '"', ["\\"] = "\\" }
+    s = s:sub(2, -2):gsub("\\(.)", function(c) return esc[c] or c end)
+  end
+  return s
+end
+-- "a/path" / "b/path" -> path
+local function diffPath(s)
+  s = diffUnquote(s)
+  if s:sub(1, 2) == "a/" or s:sub(1, 2) == "b/" then s = s:sub(3) end
+  return s
+end
+
+-- The path in a "diff --git a/X b/Y" header: X when both sides name the same file, else Y.
+local function diffHeaderPath(rest)
+  if rest:sub(1, 2) == "a/" and (#rest - 5) % 2 == 0 then
+    local n = (#rest - 5) // 2
+    local p = rest:sub(3, 2 + n)
+    if rest == "a/" .. p .. " b/" .. p then return p end
+  end
+  local at, from = nil, 1
+  while true do
+    local s, e = rest:find(" b/", from, true)
+    if not s then break end
+    at, from = e, e + 1
+  end
+  return at and rest:sub(at + 1) or rest
+end
+
+-- git's unified diff -> { mode, cut, files = { { path, from, st, blob, add, del, binary, more,
+-- lines = { { k, t, o, n } } } } }. k: "@" a hunk header, "+", "-", " ", "\\" (git's "no newline"
+-- note). o / n: the line's number in the old / new file (a removed line has o only, an added one n
+-- only). At most opts.maxLines lines are kept (each file counts the rest in `more`); opts.torn says
+-- the text was cut at a byte cap, so a last line without its newline is dropped, not drawn. Lines
+-- are walked with find(), never a *-quantified pattern (CLAUDE.md: that backtracked quadratically
+-- over a torn read and froze the panel).
+function M.parseUnifiedDiff(text, opts)
+  opts = opts or {}
+  local maxLines = tonumber(opts.maxLines) or M.REVIEW_DIFF_LINES
+  local out = { files = {}, cut = false }
+  if type(text) ~= "string" then return out end
+  local len, pos, drawn = #text, 1, 0
+  local f, minus, inHunk, oldNo, newNo = nil, nil, false, 0, 0
+  local function keep(row)
+    if drawn >= maxLines then f.more = (f.more or 0) + 1; out.cut = true; return end
+    drawn = drawn + 1
+    f.lines[#f.lines + 1] = row
+  end
+  while pos <= len do
+    local e = text:find("\n", pos, true)
+    local line
+    if e then line = text:sub(pos, e - 1); pos = e + 1
+    else
+      line = text:sub(pos); pos = len + 1
+      if opts.torn then out.cut = true; break end
+    end
+    if line:sub(-1) == "\r" then line = line:sub(1, -2) end
+    -- the panel gets JSON, and its encoder refuses bytes that aren't UTF-8 (a Latin-1 file)
+    if not utf8.len(line) then line = line:gsub("[\128-\255]", "?") end
+    if line:sub(1, 11) == "diff --git " then
+      f = { path = diffHeaderPath(line:sub(12)), st = "M", lines = {}, add = 0, del = 0 }
+      out.files[#out.files + 1] = f
+      minus, inHunk = nil, false
+    elseif not f then
+      local mode = line:match("^@@mode (%a+)$")
+      if mode then out.mode = mode end
+    elseif line:sub(1, 4) == "@@ -" then
+      local o, n = line:match("^@@ %-(%d+)[,%d]* %+(%d+)")
+      oldNo, newNo, inHunk = tonumber(o) or 0, tonumber(n) or 0, true
+      keep({ k = "@", t = line })
+    elseif inHunk then
+      local c = line:sub(1, 1)
+      if c == "+" then
+        f.add = f.add + 1; keep({ k = "+", t = line:sub(2), n = newNo }); newNo = newNo + 1
+      elseif c == "-" then
+        f.del = f.del + 1; keep({ k = "-", t = line:sub(2), o = oldNo }); oldNo = oldNo + 1
+      elseif c == "\\" then
+        keep({ k = "\\", t = line })
+      else
+        keep({ k = " ", t = line:sub(2), o = oldNo, n = newNo }); oldNo, newNo = oldNo + 1, newNo + 1
+      end
+    elseif line:sub(1, 14) == "new file mode " then f.st = "A"
+    elseif line:sub(1, 18) == "deleted file mode " then f.st = "D"
+    elseif line:sub(1, 12) == "rename from " then f.from, f.st = diffUnquote(line:sub(13)), "R"
+    elseif line:sub(1, 10) == "rename to " then f.path = diffUnquote(line:sub(11))
+    elseif line:sub(1, 10) == "copy from " then f.from, f.st = diffUnquote(line:sub(11)), "C"
+    elseif line:sub(1, 8) == "copy to " then f.path = diffUnquote(line:sub(9))
+    elseif line:sub(1, 6) == "index " then
+      local b = line:match("^index %x+%.%.(%x+)")
+      if b then f.blob = b:lower() end
+    elseif line:sub(1, 4) == "--- " then minus = line:sub(5)
+    elseif line:sub(1, 4) == "+++ " then
+      local plus = line:sub(5):gsub("\t$", "")
+      if plus ~= "/dev/null" then f.path = diffPath(plus) elseif minus then f.path = diffPath(minus) end
+    elseif line:sub(1, 13) == "Binary files " then f.binary = true
+    end
+  end
+  return out
+end
+
+-- The review's own state, cleaned: what a panel message (or a hand-edited file) can't smuggle
+-- past. seen = { [path] = the file's blob at the head when Adam ticked it }; notes = { { path,
+-- line, side = "new" | "old" (a removed line), text } }, each text one line (it becomes one line
+-- of the Not yet note).
+local function reviewPathOk(p)
+  return type(p) == "string" and p ~= "" and #p <= 1000 and not p:find("[\r\n%z]")
+end
+function M.sanitizeReviewState(t)
+  local out = { seen = {}, notes = {} }
+  if type(t) ~= "table" then return out end
+  if type(t.seen) == "table" then
+    local n = 0
+    for p, b in pairs(t.seen) do
+      if n >= M.REVIEW_SEEN_MAX then break end
+      if reviewPathOk(p) and type(b) == "string" and #b <= 64 and b:match("^%x*$") then
+        out.seen[p] = b:lower(); n = n + 1
+      end
+    end
+  end
+  if type(t.notes) == "table" then
+    for _, n in ipairs(t.notes) do
+      if #out.notes >= M.REVIEW_NOTES_MAX then break end
+      if type(n) == "table" and reviewPathOk(n.path) then
+        local line = tonumber(n.line)
+        local text = type(n.text) == "string" and capChars(n.text, M.REVIEW_NOTE_CHARS * 2) or ""
+        text = text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+        if line and line >= 1 and line <= 1e7 and line == math.floor(line) and text ~= "" then
+          out.notes[#out.notes + 1] = { path = n.path, line = math.tointeger(line), side = (n.side == "old") and "old" or "new",
+                                        text = capChars(text, M.REVIEW_NOTE_CHARS), at = tonumber(n.at) }
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- <key>.review.json -> the cleaned state, or an empty one when it belongs to another worktree or
+-- branch (the same session asking about something else) or isn't JSON.
+function M.parseReviewState(raw, req)
+  if type(raw) ~= "string" or type(req) ~= "table" then return M.sanitizeReviewState(nil) end
+  local ok, t = pcall(function() return M.json.decode(raw) end)
+  if not ok or type(t) ~= "table" or type(t.worktree) ~= "string" or t.branch ~= req.branch
+     or M.normDir(t.worktree) ~= M.normDir(req.worktree) then
+    return M.sanitizeReviewState(nil)
+  end
+  return M.sanitizeReviewState(t)
+end
+
+function M.encodeReviewState(state, req)
+  local s = M.sanitizeReviewState(state)
+  return M.json.encode({ v = 1, worktree = req.worktree, branch = req.branch, seen = s.seen, notes = s.notes })
+end
+
+-- One line note as the unit reads it: path:line -- note (a removed line says so: its number is
+-- the old file's).
+function M.reviewNoteLine(n)
+  return tostring(n.path) .. ":" .. tostring(n.line) .. ((n.side == "old") and " (removed line)" or "")
+    .. " -- " .. tostring(n.text)
+end
+
+-- The ONE Not yet note: Adam's typed note first, then each line note in file and line order. Past
+-- `max` characters (MERGE_HOLD_NOTE_CHARS) whole lines are left off and the last line says how many.
+function M.reviewHoldNote(typed, notes, max)
+  max = tonumber(max) or M.MERGE_HOLD_NOTE_CHARS
+  local head = capChars((type(typed) == "string" and typed or ""):gsub("^%s+", ""):gsub("%s+$", ""), 500)
+  local list = M.sanitizeReviewState({ notes = type(notes) == "table" and notes or {} }).notes
+  for i, n in ipairs(list) do n.i = i end
+  table.sort(list, function(a, b)
+    if a.path ~= b.path then return a.path < b.path end
+    if a.line ~= b.line then return a.line < b.line end
+    return a.i < b.i
+  end)
+  local parts, used, dropped = {}, 0, 0
+  if head ~= "" then parts[1] = head; used = utf8.len(head) or #head end
+  local TAIL = 40   -- room kept for "(+N more line notes didn't fit)"
+  for k, n in ipairs(list) do
+    local l = M.reviewNoteLine(n)
+    local need = used + (used > 0 and 1 or 0) + (utf8.len(l) or #l) + ((k < #list) and TAIL or 0)
+    if dropped == 0 and need <= max then
+      used = used + (used > 0 and 1 or 0) + (utf8.len(l) or #l)
+      parts[#parts + 1] = l
+    else
+      dropped = dropped + 1
+    end
+  end
+  if dropped > 0 then
+    parts[#parts + 1] = "(+" .. dropped .. " more line note" .. (dropped == 1 and "" or "s") .. " didn't fit)"
+  end
+  return table.concat(parts, "\n")
+end
+
 -- What the card and the review get: no nonce, session id or pid (those only travel between
 -- the script and Shepherd's decision writer). `q` = { queued = n, sent = bool }.
 -- 2026-09-29: `checker` (optional) is the merge checker's view (M.checkerView), shown as
@@ -3307,6 +3582,12 @@ function M.mergeView(req, rd, facts, q, gate, checker, redFirst)
     v.problems = rd and rd.problems or {}
     v.checkerWait = (type(q.checkerWait) == "string" and q.checkerWait ~= "") and q.checkerWait or nil
     v.checkerHold = (type(q.checkerHold) == "string" and q.checkerHold ~= "") and q.checkerHold or nil
+    -- 2026-12-07: since your Not yet (M.reviewSince) as short ids -- the review leads with that
+    -- delta -- and the review's seen marks and line notes. Display only: readiness never reads them.
+    if type(q.since) == "table" and reviewHexId(q.since.from) and reviewHexId(q.since.to) then
+      v.since = { from = q.since.from:sub(1, 7), to = q.since.to:sub(1, 7), same = q.since.same and true or nil }
+    end
+    if type(q.review) == "table" then v.review = M.sanitizeReviewState(q.review) end
   end
   if type(checker) == "table" then v.checker = checker end
   if type(facts) == "table" then
@@ -23574,6 +23855,10 @@ M.FEATURES = {
   { key = "merge", cat = "Control", new = true, title = "Ready to merge",
     what = "A worktree tab that finishes its unit asks for a merge; its card says so and the detail panel shows the review — commits, files, full diff, the session's summary and test claim. Merge lets it rebase, test and fast-forward main (one merge per repo at a time); afterwards Shepherd closes its tab. Not yet sends your note back.",
     why = "Several tabs can work in parallel and you only approve the merges — no rebasing, merging, cleanup or tab-closing by hand." },
+  -- 2026-12-07 (mining round 5 #7 + #8)
+  { key = "reviewdelta", cat = "Control", new = true, title = "Review since Not yet, seen marks, line notes",
+    what = "When a unit asks again after your Not yet, its review leads with only what changed since that commit; the full diff stays one click away. Tick a file seen and it folds until it changes again. Click any line to write a note: Not yet sends your note and every line note back as one message, a path:line -- note line each.",
+    why = "A second look costs only the new part, a long review can be worked through file by file, and your comments land on the exact lines without typing them into the tab." },
   { key = "checker", cat = "Control", new = true, title = "Merge checker",
     what = "Every merge request gets a background review: Shepherd first scans the diff for red flags (conflict markers, deleted or weakened tests, a new .skip/.only, stubs), then a read-only Sonnet run answers pass or fail, shown in the review. A batch unit merges on your grant only after a pass; your own Merge click still works. 🔎 Verify runs the same review on any session.",
     why = "The tests prove the suite is green; the checker reads the code, so a merge nobody looked at still gets a second pair of eyes." },

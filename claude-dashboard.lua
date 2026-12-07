@@ -4289,6 +4289,10 @@ function FX.removeStatus(key)
   -- 2026-10-03 (A2): cc-merge.sh's Not yet record and a torn write of it (cc_remove too)
   os.remove(mergeDir .. "/" .. key .. ".notyet")
   local ntmp = key .. ".notyet.tmp."
+  -- 2026-12-07: the review's seen marks and line notes (FX.reviewWrite) and a torn write of it (cc_remove too)
+  os.remove(mergeDir .. "/" .. key .. ".review.json")
+  local rvtmp = key .. ".review.json.tmp."
+  if FX._reviewState then FX._reviewState[key] = nil end
   if FX._checkers then FX._checkers[key] = nil end
   for _, fn in ipairs(FX.readDir(mergeDir)) do
     if fn:sub(1, #mclaim) == mclaim then os.remove(mergeDir .. "/" .. fn) end
@@ -4296,6 +4300,7 @@ function FX.removeStatus(key)
     if fn:sub(1, #mtmp) == mtmp then os.remove(mergeDir .. "/" .. fn) end
     if fn:sub(1, #ctmp) == ctmp then os.remove(mergeDir .. "/" .. fn) end
     if fn:sub(1, #ntmp) == ntmp then os.remove(mergeDir .. "/" .. fn) end
+    if fn:sub(1, #rvtmp) == rvtmp then os.remove(mergeDir .. "/" .. fn) end
   end
   -- Adam's answer to a held question (cc_remove drops the same files)
   os.remove(FX.ASK_DIR .. "/" .. key .. ".answer")
@@ -6592,28 +6597,127 @@ end
 
 function FX.mergeHold(key, note)
   FX._mergeApproved[key] = nil
-  local ok, r = FX.writeMergeDecision(key, "hold", core.capChars(tostring(note or ""), 500))
+  -- 2026-12-07: the line notes Adam wrote on the review's diff ride along as ONE note -- his typed
+  -- note, then `path:line -- note` lines (core.reviewHoldNote) -- through the same decision file
+  local r0 = FX._mergeReqs[key]
+  local st = (r0 and r0.phase == "requested") and FX.reviewLoad(key, r0) or nil
+  local text = core.reviewHoldNote(tostring(note or ""), st and st.notes or {})
+  local ok, r = FX.writeMergeDecision(key, "hold", text)
   if ok then FX.mergeAlert("✋ Not yet: " .. r.branch .. " stays in its worktree") else FX.mergeAlert("⚠️ That merge request is gone") end
+  -- sent: the notes are delivered; the seen marks stay for the unit's next ask
+  if ok and st and #st.notes > 0 then
+    print("[cc-dashboard] ✅ review: " .. #st.notes .. " line note(s) went back to " .. r.branch .. " with Not yet")
+    FX.reviewWrite(key, r0, { seen = st.seen, notes = {} })
+  end
   -- 2026-09-29: Adam's Not yet note is a correction the coach should read (its log, not a transcript)
-  if ok and tostring(note or ""):match("%S") then
+  if ok and text:match("%S") then
     pcall(FX.coachNote, r.commonDir, { kind = "notyet", id = "notyet|" .. tostring(r.nonce) .. "|" .. FX.now(),
-                                       branch = r.branch, note = note })
+                                       branch = r.branch, note = text })
   end
   return ok
 end
 
--- The full diff for the review (base...branch, capped), pushed to the open detail panel.
-function FX.mergeDiff(key)
+-- ---- The review's diffs, seen marks and line notes (2026-12-07, mining round 5 #7 + #8) -------
+-- Two diffs: the full one (base...head) and, after a Not yet, only what changed since that commit
+-- (core.reviewSince + core.reviewDeltaCmd), which the review leads with. Both run as BACKGROUND
+-- tasks -- the full diff used to be a synchronous hs.execute on the click, and Hammerspoon is
+-- single-threaded -- and reach the panel parsed (core.parseUnifiedDiff): numbered lines Adam can
+-- click to write a note, files he can mark seen. One run per key+view at a time; a finished one is
+-- kept for its commits and answered from there. State on FX: the main chunk is at the local cap.
+FX._reviewDiffs = {}   -- key|view -> { id, state = "running" | "done", task, payload }
+FX._reviewState = {}   -- key -> { worktree, branch, state }: <key>.review.json as last read or written
+
+function FX.mergeDiffPush(p)
+  if not wv then return end
+  local ok, js = pcall(function() return "window.ccMergeDiff(" .. hs.json.encode(p) .. ")" end)
+  if ok then pcall(function() wv:evaluateJavaScript(js) end)
+  else print("[cc-dashboard] ❌ review: couldn't hand the diff to the panel: " .. tostring(js)) end
+end
+
+-- view: "delta" (since the Not yet) or anything else (the full diff).
+function FX.mergeDiff(key, view)
+  view = (view == "delta") and "delta" or "full"
   local r = FX._mergeReqs[key]
   if not r then return end
-  local text
-  pcall(function()
-    local q = "'" .. r.commonDir:gsub("'", "'\\''") .. "'"
-    text = hs.execute(core.GIT .. " --git-dir=" .. q .. " diff --no-color --no-ext-diff " .. r.base .. "..." .. r.branch
-      .. " 2>/dev/null | head -c 200000")
+  local facts = FX.mergeFacts(r)   -- cached; the head the review describes
+  local sha = facts and facts.sha
+  local cmd, id, since
+  if view == "delta" then
+    since = core.reviewSince(r, FX.notYetFor(key), sha)
+    if not since or since.same then return FX.mergeDiffPush({ key = key, view = view, none = true }) end
+    cmd, id = core.reviewDeltaCmd(r, since.from, since.to), since.from .. ".." .. since.to
+  else
+    cmd, id = core.mergeDiffCmd(r, sha), r.nonce .. "|" .. tostring(sha)
+  end
+  local slot = key .. "|" .. view
+  local c = FX._reviewDiffs[slot]
+  if c and c.id == id then
+    if c.state == "done" then FX.mergeDiffPush(c.payload) end
+    return   -- running: its answer is on the way
+  end
+  if not cmd then return end
+  local rec = { id = id, state = "running" }
+  FX._reviewDiffs[slot] = rec
+  print("[cc-dashboard] 🚀 review: the " .. view .. " diff for " .. r.branch .. " (background)")
+  local ok, t = pcall(function()
+    return FX.taskToFiles("/bin/sh", function(code, out)
+      if FX._reviewDiffs[slot] ~= rec then return end
+      out = out or ""
+      local diff = core.parseUnifiedDiff(out, { torn = #out >= core.REVIEW_DIFF_BYTES })
+      rec.state, rec.task = "done", nil
+      rec.payload = { key = key, view = view, diff = diff,
+                      from = since and since.from:sub(1, 7) or nil, to = since and since.to:sub(1, 7) or nil }
+      print("[cc-dashboard] ✅ review: " .. view .. " diff for " .. r.branch .. ", " .. #diff.files
+        .. " file(s), exit " .. tostring(code))
+      FX.mergeDiffPush(rec.payload)
+    end, { "-c", cmd })
   end)
-  local js = hs.json.encode({ key = key, text = text or "" })
-  pcall(function() wv:evaluateJavaScript("window.ccMergeDiff(" .. js .. ")") end)
+  rec.task = ok and t or nil
+  if not (rec.task and rec.task:start()) then
+    FX._reviewDiffs[slot] = nil
+    print("[cc-dashboard] ❌ review: couldn't start the " .. view .. " diff for " .. r.branch)
+    FX.mergeDiffPush({ key = key, view = view, error = "couldn't run git" })
+  end
+end
+
+-- cc-merge.sh's record of the commit Adam last said Not yet to, for this session.
+function FX.notYetFor(key)
+  return core.parseNotYet(FX.readFile(FX.MERGE_DIR .. "/" .. key .. ".notyet"))
+end
+
+-- The seen marks and line notes: Shepherd's own <key>.review.json, kept per unit (its worktree and
+-- branch) across Not yets until the merge.
+function FX.reviewFile(key) return FX.MERGE_DIR .. "/" .. key .. ".review.json" end
+function FX.reviewLoad(key, r)
+  local c = FX._reviewState[key]
+  if c and c.worktree == r.worktree and c.branch == r.branch then return c.state end
+  local st = core.parseReviewState(FX.readFile(FX.reviewFile(key)), r)
+  FX._reviewState[key] = { worktree = r.worktree, branch = r.branch, state = st }
+  return st
+end
+function FX.reviewWrite(key, r, st)
+  local clean = core.sanitizeReviewState(st)
+  local ok = FX.writeFileAtomic(FX.reviewFile(key), core.encodeReviewState(clean, r))
+  if ok then FX._reviewState[key] = { worktree = r.worktree, branch = r.branch, state = clean }
+  else print("[cc-dashboard] ❌ review: couldn't write " .. FX.reviewFile(key)) end
+  return ok
+end
+-- The panel's whole review state (review-save): only for a request that is asking.
+function FX.reviewSave(key, text)
+  local r = FX._mergeReqs[key]
+  if not r or r.phase ~= "requested" then return false end
+  local ok, t = pcall(function() return core.json.decode(text) end)
+  if not ok or type(t) ~= "table" then
+    print("[cc-dashboard] ⚠️ review: a save from the panel that isn't JSON, ignored")
+    return false
+  end
+  return FX.reviewWrite(key, r, t)
+end
+-- The unit merged (or its session is gone): its review state and diffs go.
+function FX.reviewDrop(key)
+  FX._reviewState[key] = nil
+  FX._reviewDiffs[key .. "|delta"], FX._reviewDiffs[key .. "|full"] = nil, nil
+  os.remove(FX.reviewFile(key))
 end
 
 -- After a merge: close the session's tab through the tab bridge -- only once Shepherd's own
@@ -6966,6 +7070,12 @@ function FX.annotateMerges(list, cfg, bannerOn)
     if it then reqs[key], items[key] = r, it end
   end
   FX._mergeReqs, FX._mergeItems, FX._mergeWaitPids = reqs, items, {}
+  -- 2026-12-07: a review's diffs are kept only while its request asks (its state is on disk)
+  for slot in pairs(FX._reviewDiffs) do
+    local rk = slot:match("^(.*)|[^|]*$")
+    if not (reqs[rk] and reqs[rk].phase == "requested") then FX._reviewDiffs[slot] = nil end
+  end
+  for rk in pairs(FX._reviewState) do if not reqs[rk] then FX._reviewState[rk] = nil end end
   FX.mergeGatePrune(reqs)
   FX.redFirstPrune(reqs)
   FX.gateBlamePrune(reqs)
@@ -7079,8 +7189,18 @@ function FX.annotateMerges(list, cfg, bannerOn)
         closeNote, canCloseTab = FX.mergeAutoClose(r, it)
       end
     end
+    -- 2026-12-07: since the unit's last Not yet (the review leads with that delta), and the review's
+    -- seen marks and line notes; both go once the unit has merged
+    local since, review
+    if r.phase == "requested" and not landed then
+      since = core.reviewSince(r, FX.notYetFor(key), facts and facts.sha)
+      review = FX.reviewLoad(key, r)
+    elseif r.phase == "merged" or r.phase == "merged-dirty" then
+      FX.reviewDrop(key)
+    end
     local hold = FX._checkerHolds[key]
     it.merge = core.mergeView(r, rd, facts, { queued = q.queued[key], sent = FX._mergeSent[key] ~= nil,
+                                               since = since, review = review,
                                                closeNote = closeNote, canCloseTab = canCloseTab,
                                                checkerHold = hold and hold.act == "hold" and hold.why or nil,
                                                checkerWait = hold and hold.act ~= "hold" and hold.why or nil,
@@ -12924,7 +13044,10 @@ local function handleBridgeMsg(msg)
   -- readiness check and the per-repo queue; Not yet sends the note back; no keystrokes.
   if a == "merge-approve" then FX.mergeApprove(tostring(payload.v or "")); return end
   if a == "merge-hold" then FX.mergeHold(tostring(payload.v or ""), tostring(payload.text or "")); return end
-  if a == "merge-diff" then FX.mergeDiff(tostring(payload.v or "")); return end
+  -- 2026-12-07: text = "delta" asks for what changed since the unit's last Not yet, else the full diff
+  if a == "merge-diff" then FX.mergeDiff(tostring(payload.v or ""), tostring(payload.text or "")); return end
+  -- 2026-12-07: the review's seen marks and line notes, text = their JSON (FX.reviewSave cleans it)
+  if a == "review-save" then FX.reviewSave(tostring(payload.v or ""), tostring(payload.text or "")); return end
   if a == "merge-close-tab" then FX.mergeCloseTab(tostring(payload.v or "")); return end
   if a == "merge-dismiss" then FX.mergeDismiss(tostring(payload.v or "")); return end
   -- the merge checker (2026-09-29): a read-only headless review of this session's work, no keystrokes
@@ -14773,6 +14896,38 @@ local HTML = [[
   #d-merge .dm-problems { color:var(--warn); margin-top:4px; }
   #d-merge ul { margin:4px 0 0 16px; padding:0; max-height:120px; overflow:auto; }
   #d-merge .dm-files li { font-family:ui-monospace,Menlo,monospace; font-size:11px; }
+  /* 2026-12-07 (mining round 5 #7 + #8): the delta since a Not yet, line notes, seen marks. With a
+     diff open the body grows, still capped, so the buttons row below it stays on screen. */
+  #d-merge .dm-body.rv-open { max-height:min(62vh, 560px); }
+  #d-merge .dm-since { margin-top:4px; white-space:pre-wrap; font-size:11px; color:#14b8a6; }
+  #d-merge .dm-since:empty, #d-merge .dm-notes:empty { display:none; }
+  #d-merge .dm-notes { margin-top:4px; padding:3px 6px; border-left:2px solid #14b8a6; font-size:11px; }
+  #d-merge .rv-nh { font-weight:600; }
+  #d-merge .rv-nl { white-space:pre-wrap; word-break:break-word; }
+  #d-merge .rv-nl-at { font-family:ui-monospace,Menlo,monospace; }
+  #d-merge .rv-diff { display:none; margin-top:6px; font-family:ui-monospace,Menlo,monospace; font-size:11px; }
+  #d-merge .rv-file { border:1px solid var(--border-weak); border-radius:6px; margin-top:6px; }
+  #d-merge .rv-fh { display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding:3px 6px;
+    background:var(--surface); border-bottom:1px solid var(--border-weak); border-radius:6px 6px 0 0; }
+  #d-merge .rv-seen .rv-fh { opacity:.6; border-bottom:none; }
+  #d-merge .rv-seenbox { display:inline-flex; gap:3px; align-items:center; cursor:pointer; font-family:var(--font); }
+  #d-merge .rv-path { font-weight:600; word-break:break-all; }
+  #d-merge .rv-from, #d-merge .rv-cnt { opacity:.7; }
+  #d-merge .rv-stale { color:var(--warn); font-family:var(--font); }
+  #d-merge .rv-l { display:flex; }
+  #d-merge .rv-click { cursor:pointer; }
+  #d-merge .rv-click:hover { box-shadow:inset 2px 0 0 #14b8a6; }
+  #d-merge .rv-no { flex:0 0 3.2em; text-align:right; padding-right:6px; opacity:.5; user-select:none; -webkit-user-select:none; }
+  #d-merge .rv-t { flex:1; min-width:0; white-space:pre-wrap; word-break:break-all; }
+  #d-merge .rv-add { background:color-mix(in srgb, var(--ok) 12%, transparent); }
+  #d-merge .rv-del { background:color-mix(in srgb, var(--danger) 12%, transparent); }
+  #d-merge .rv-hunk { opacity:.6; padding-left:3.2em; white-space:pre-wrap; word-break:break-all; }
+  #d-merge .rv-meta { opacity:.65; font-style:italic; padding:2px 6px; white-space:pre-wrap; }
+  #d-merge .rv-note { margin:2px 4px 2px 3.2em; padding:2px 6px; border-left:2px solid #14b8a6; white-space:pre-wrap;
+    word-break:break-word; font-family:var(--font); }
+  #d-merge .rv-note button, #d-merge .rv-nl button { padding:0 4px; font-size:10px; }
+  #d-merge .rv-edit { display:flex; gap:6px; margin:2px 4px 2px 3.2em; font-family:var(--font); }
+  #d-merge .rv-edit input { flex:1; min-width:100px; }
   #d-merge pre { display:none; max-height:240px; overflow:auto; font-size:11px; margin:6px 0 0; white-space:pre; }
   #d-merge .dm-acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; align-items:center; }
   #d-merge .dm-acts input { flex:1; min-width:120px; }
@@ -16189,6 +16344,13 @@ local HTML = [[
       <div class="dm-body">
         <div class="dm-head" id="dm-head"></div>
         <div class="dm-sub" id="dm-sub"></div>
+        <!-- 2026-12-07 (mining round 5 #7 + #8): after a Not yet the review LEADS with what changed
+             since it (#dm-delta), the full diff one click away (#dm-diff, at the bottom). Lines in
+             either are clicked to write a note; files are ticked seen. renderReview fills them,
+             every string through esc(); a click is handled once per box (reviewClick). -->
+        <div class="dm-since" id="dm-since"></div>
+        <div class="dm-notes" id="dm-notes" onclick="reviewClick(event, 'notes')"></div>
+        <div class="rv-diff" id="dm-delta" onclick="reviewClick(event, 'delta')" onkeydown="reviewKey(event, 'delta')"></div>
         <div class="dm-tests" id="dm-tests"></div>
         <div class="dm-gate" id="dm-gate"></div>
         <div class="dm-claims" id="dm-claims"></div>
@@ -16202,12 +16364,12 @@ local HTML = [[
         <div class="dm-problems" id="dm-problems"></div>
         <ul class="dm-commits" id="dm-commits"></ul>
         <ul class="dm-files" id="dm-files"></ul>
-        <pre id="dm-diff"></pre>
+        <div class="rv-diff" id="dm-diff" onclick="reviewClick(event, 'full')" onkeydown="reviewKey(event, 'full')"></div>
       </div>
       <div class="dm-acts" id="dm-acts">
         <button id="dm-merge" onclick="mergeAct('merge-approve')" title="Tell the session to rebase, run the tests, fast-forward main and remove its worktree">⇡ Merge</button>
         <input id="dm-note" maxlength="500" placeholder="Note for the session (optional)">
-        <button id="dm-hold" onclick="mergeAct('merge-hold')" title="Send the note back; the unit stays in its worktree">Not yet</button>
+        <button id="dm-hold" onclick="mergeAct('merge-hold')" title="Send the note, and your line notes on the diff, back; the unit stays in its worktree">Not yet</button>
         <button id="dm-diffbtn" onclick="mergeDiff()">Full diff</button>
       </div>
       <!-- a finished merge that still needs Adam always has something to press (2026-09-11) -->
@@ -20444,7 +20606,227 @@ local HTML = [[
     // ---- Ready to merge (2026-09-11): the review in the detail panel ----------------
     // Everything in it.merge was written by a session, so it goes in through textContent
     // only. The note input and the diff pane are never rebuilt by a re-render.
-    var MERGE_DIFF = { key: null, text: "" };
+    // 2026-12-07 (mining round 5 #7 + #8): per session key, the diffs Shepherd sent (ccMergeDiff:
+    // { view: "delta" | "full", diff: core.parseUnifiedDiff's files, from, to } or { none } / { error }),
+    // which one is open, and the delta already asked for.
+    var MERGE_DIFF = {};
+    // The review's seen marks and line notes, a working copy per key (rid = the unit's branch and
+    // worktree, so another unit of the same session starts clean). Saved WHOLE to Shepherd on every
+    // change (review-save -> <key>.review.json), from where it comes back as it.merge.review.
+    var REVIEW_LOCAL = {};
+    var REVIEW_EDIT = null;   // the open note editor: { key, view, f, l } (indices into that diff)
+    var REVIEW_NOTES_MAX = 60;   // core.REVIEW_NOTES_MAX
+    function reviewState(key, m){
+      var rid = String(m.branch || "") + "|" + String(m.folder || "");
+      var cur = REVIEW_LOCAL[key];
+      if(!cur || cur.rid !== rid){
+        var r = m.review || {};
+        var seen = (r.seen && typeof r.seen === "object" && !Array.isArray(r.seen)) ? r.seen : {};
+        var notes = Array.isArray(r.notes) ? r.notes : [];
+        cur = { rid: rid, seen: {}, notes: [], rev: 0 };
+        for(var p in seen){ if(Object.prototype.hasOwnProperty.call(seen, p)) cur.seen[p] = String(seen[p]); }
+        for(var i=0; i<notes.length; i++){ var n = notes[i]; if(n && n.path) cur.notes.push(n); }
+        REVIEW_LOCAL[key] = cur;
+      }
+      return cur;
+    }
+    function reviewSave(key){
+      var st = REVIEW_LOCAL[key];
+      if(st) send("review-save", key, JSON.stringify({ seen: st.seen, notes: st.notes }));
+    }
+    // Where a diff line sits: the side a note names and its number there (a removed line: the old file's).
+    function reviewLineAt(r){
+      var old = r && r.k === "-";
+      return { side: old ? "old" : "new", line: (old ? r.o : r.n) | 0 };
+    }
+    // One parsed diff as HTML. Every string in it -- paths, code, notes -- was written by the unit or
+    // typed by Adam, so each goes through esc(); attributes carry only numbers (indices into `diff`).
+    // A file marked seen at its current blob folds to its header; marked at an older blob, it says so.
+    function reviewDiffHtml(diff, st, edit){
+      if(!diff || !Array.isArray(diff.files)) return "";
+      var files = diff.files, notes = (st && Array.isArray(st.notes)) ? st.notes : [], out = [];
+      var seenMap = (st && st.seen) || {};
+      var at = {};
+      for(var i=0; i<notes.length; i++){
+        var nn = notes[i] || {};
+        var nk = String(nn.path) + "\u0000" + nn.side + "\u0000" + (nn.line | 0);
+        if(!at[nk]) at[nk] = [];
+        at[nk].push(i);
+      }
+      for(var fi=0; fi<files.length; fi++){
+        var f = files[fi] || {}, path = String(f.path || ""), blob = String(f.blob || "");
+        var has = Object.prototype.hasOwnProperty.call(seenMap, path);
+        var seen = has && String(seenMap[path]) === blob, stale = has && !seen;
+        out.push('<div class="rv-file' + (seen ? ' rv-seen' : '') + '">');
+        out.push('<div class="rv-fh"><label class="rv-seenbox" title="Mark this file seen: it folds away until it changes again">'
+          + '<input type="checkbox" data-seen="' + fi + '"' + (seen ? ' checked' : '') + '>seen</label>'
+          + '<span class="rv-st">' + esc(f.st || "M") + '</span><span class="rv-path">' + esc(path) + '</span>'
+          + (f.from ? '<span class="rv-from">← ' + esc(f.from) + '</span>' : '')
+          + '<span class="rv-cnt">+' + (f.add | 0) + ' −' + (f.del | 0) + '</span>'
+          + (stale ? '<span class="rv-stale">changed since you marked it seen</span>' : '') + '</div>');
+        if(!seen){
+          if(f.binary) out.push('<div class="rv-meta">binary file — not shown</div>');
+          var L = Array.isArray(f.lines) ? f.lines : [];
+          for(var li=0; li<L.length; li++){
+            var r = L[li] || {}, k = r.k, t = (r.t == null) ? "" : String(r.t);
+            if(k === "@"){ out.push('<div class="rv-l rv-hunk">' + esc(t) + '</div>'); continue; }
+            if(k === "\\"){ out.push('<div class="rv-l rv-meta">' + esc(t) + '</div>'); continue; }
+            var pos = reviewLineAt(r);
+            var cls = k === "+" ? "rv-add" : (k === "-" ? "rv-del" : "rv-ctx");
+            out.push('<div class="rv-l rv-click ' + cls + '" data-f="' + fi + '" data-l="' + li + '" title="Click to write a note on this line">'
+              + '<span class="rv-no">' + pos.line + '</span><span class="rv-t">' + esc((k === "+" || k === "-") ? k + t : " " + t) + '</span></div>');
+            var here = at[path + "\u0000" + pos.side + "\u0000" + pos.line] || [];
+            for(var q=0; q<here.length; q++){
+              var ni = here[q], note = notes[ni] || {};
+              out.push('<div class="rv-note">✎ ' + esc(note.text) + ' <button data-note="' + ni + '" title="Remove this note">✕</button></div>');
+            }
+            if(edit && edit.f === fi && edit.l === li){
+              out.push('<div class="rv-edit"><input class="rv-edit-in" maxlength="500" placeholder="Note on line '
+                + pos.line + ' — Enter adds it, Esc cancels"><button data-note-add="1">Add note</button>'
+                + '<button data-note-cancel="1">Cancel</button></div>');
+            }
+          }
+          if((f.more | 0) > 0) out.push('<div class="rv-meta">… ' + (f.more | 0) + ' more line' + ((f.more | 0) === 1 ? '' : 's')
+            + ' of this file not drawn — the diff is longer than the review shows</div>');
+        }
+        out.push('</div>');
+      }
+      if(diff.cut) out.push('<div class="rv-meta">… cut here: the diff is longer than the review reads</div>');
+      return out.join("");
+    }
+    // The notes Not yet will carry, listed at the top of the review, each removable.
+    function reviewNotesHtml(notes){
+      if(!Array.isArray(notes) || !notes.length) return "";
+      var rows = [];
+      for(var i=0; i<notes.length; i++){
+        var n = notes[i] || {};
+        rows.push('<div class="rv-nl"><span class="rv-nl-at">' + esc(String(n.path) + ":" + (n.line | 0)
+          + (n.side === "old" ? " (removed line)" : "")) + '</span> — ' + esc(n.text)
+          + ' <button data-note="' + i + '" title="Remove this note">✕</button></div>');
+      }
+      return '<div class="rv-nh">' + notes.length + ' line note' + (notes.length === 1 ? '' : 's')
+        + ' — Not yet sends ' + (notes.length === 1 ? 'it' : 'them') + ' to the unit, after your note</div>' + rows.join("");
+    }
+    // The since-your-Not-yet line (text only).
+    function reviewSinceText(s, dp){
+      if(!s) return "";
+      var head = "Since your Not yet (" + s.from + (s.same ? "" : " → " + s.to) + "): ";
+      if(s.same) return head + "nothing changed — the unit asked again on the same commit.";
+      if(!dp || dp.from !== s.from || dp.to !== s.to) return head + "reading what changed…";
+      if(dp.error) return head + "couldn't read what changed (" + dp.error + ") — the full diff is one click away.";
+      var d = dp.diff || {};
+      if(d.mode === "missing") return head + "git no longer has the commit you said Not yet to — the full diff is one click away.";
+      var n = Array.isArray(d.files) ? d.files.length : 0;
+      return head + (n ? n + " file" + (n === 1 ? "" : "s") + " changed — only " + (n === 1 ? "it is" : "those are") + " shown here"
+                       : "no file changed")
+        + (d.mode === "rebased" ? "; the unit rebased, so this keeps to its own files (main's edits to them can show)" : "")
+        + ". The full diff is one click away.";
+    }
+    // Draw one diff box -- rebuilt only when what it shows changes, so a note being typed survives
+    // the panel's refresh.
+    function reviewPaint(el, diff, st, view, base){
+      if(!el) return;
+      if(!diff){ el.style.display = "none"; if(el.getAttribute("data-sig")){ el.innerHTML = ""; el.removeAttribute("data-sig"); } return; }
+      var e = (REVIEW_EDIT && REVIEW_EDIT.view === view) ? REVIEW_EDIT : null;
+      var sig = base + "|" + st.rid + "|" + st.rev + "|" + (e ? e.f + ":" + e.l : "");
+      if(el.getAttribute("data-sig") !== sig){
+        el.innerHTML = reviewDiffHtml(diff, st, e);
+        el.setAttribute("data-sig", sig);
+        if(e){ var inp = el.querySelector(".rv-edit-in"); if(inp) inp.focus(); }
+      }
+      el.style.display = "block";
+    }
+    function reviewRender(it, asking){
+      var m = (it && it.merge) || {}, key = it && it.key;
+      var sinceEl = document.getElementById("dm-since"), notesEl = document.getElementById("dm-notes");
+      var dEl = document.getElementById("dm-delta"), fEl = document.getElementById("dm-diff");
+      var body = document.querySelector("#d-merge .dm-body"), btn = document.getElementById("dm-diffbtn");
+      var hold = document.getElementById("dm-hold");
+      if(REVIEW_EDIT && REVIEW_EDIT.key !== key) REVIEW_EDIT = null;
+      if(!asking || !key){
+        sinceEl.textContent = ""; notesEl.innerHTML = ""; notesEl.removeAttribute("data-sig");
+        reviewPaint(dEl, null); reviewPaint(fEl, null);
+        if(body) body.classList.remove("rv-open");
+        hold.textContent = "Not yet";
+        return;
+      }
+      var st = reviewState(key, m), c = MERGE_DIFF[key] || (MERGE_DIFF[key] = {}), s = m.since;
+      // the review leads with the delta: ask Shepherd for it once per pair of commits
+      if(s && !s.same){
+        var tag = s.from + ".." + s.to;
+        if(c.askedDelta !== tag){ c.askedDelta = tag; send("merge-diff", key, "delta"); }
+      }
+      sinceEl.textContent = reviewSinceText(s, c.delta);
+      var nsig = st.rid + "|" + st.rev;
+      if(notesEl.getAttribute("data-sig") !== nsig){ notesEl.innerHTML = reviewNotesHtml(st.notes); notesEl.setAttribute("data-sig", nsig); }
+      var dp = c.delta;
+      var showDelta = !!(s && !s.same && dp && dp.diff && dp.from === s.from && dp.to === s.to);
+      var showFull = !!(c.showFull && c.full && c.full.diff);
+      reviewPaint(dEl, showDelta ? dp.diff : null, st, "delta", key + "|d|" + (c.seq | 0));
+      reviewPaint(fEl, showFull ? c.full.diff : null, st, "full", key + "|f|" + (c.seq | 0));
+      if(body) body.classList.toggle("rv-open", showDelta || showFull);
+      btn.textContent = showFull ? "Hide full diff" : "Full diff";
+      var nn = st.notes.length;
+      hold.textContent = nn ? "Not yet · " + nn + " note" + (nn === 1 ? "" : "s") : "Not yet";
+    }
+    function reviewRerender(){ var it = selectedKey && findItem(selectedKey); if(it) renderMerge(it); }
+    function reviewAddNote(view){
+      var e = REVIEW_EDIT, key = selectedKey;
+      if(!e || e.view !== view || e.key !== key) return;
+      var it = findItem(key), m = it && it.merge;
+      var c = MERGE_DIFF[key] || {}, dp = view === "delta" ? c.delta : c.full;
+      var f = dp && dp.diff && dp.diff.files ? dp.diff.files[e.f] : null;
+      var r = f && Array.isArray(f.lines) ? f.lines[e.l] : null;
+      var box = document.getElementById(view === "delta" ? "dm-delta" : "dm-diff");
+      var inp = box && box.querySelector(".rv-edit-in");
+      var text = inp ? String(inp.value || "").replace(/\s+/g, " ").trim() : "";
+      if(!m || !r || !text) return;
+      var st = reviewState(key, m);
+      if(st.notes.length >= REVIEW_NOTES_MAX){ if(inp) inp.placeholder = "That's " + REVIEW_NOTES_MAX + " notes, the most one Not yet carries"; return; }
+      var pos = reviewLineAt(r);
+      st.notes.push({ path: String(f.path || ""), line: pos.line, side: pos.side, text: text.slice(0, 500) });
+      st.rev++;
+      REVIEW_EDIT = null;
+      reviewSave(key);
+      reviewRerender();
+    }
+    function reviewClick(ev, view){
+      var key = selectedKey, it = key && findItem(key), m = it && it.merge;
+      if(!m) return;
+      var t = ev.target, st = reviewState(key, m);
+      var del = t.closest ? t.closest("[data-note]") : null;
+      if(del){
+        var di = parseInt(del.getAttribute("data-note"), 10);
+        if(di >= 0 && di < st.notes.length){ st.notes.splice(di, 1); st.rev++; reviewSave(key); reviewRerender(); }
+        return;
+      }
+      if(view === "notes") return;
+      var c = MERGE_DIFF[key] || {}, dp = view === "delta" ? c.delta : c.full;
+      var files = (dp && dp.diff && Array.isArray(dp.diff.files)) ? dp.diff.files : [];
+      if(t.hasAttribute && t.hasAttribute("data-seen")){
+        var f = files[parseInt(t.getAttribute("data-seen"), 10)];
+        if(!f) return;
+        if(t.checked) st.seen[String(f.path || "")] = String(f.blob || "");
+        else delete st.seen[String(f.path || "")];
+        st.rev++; reviewSave(key); reviewRerender();
+        return;
+      }
+      if(t.closest && t.closest("[data-note-add]")){ reviewAddNote(view); return; }
+      if(t.closest && t.closest("[data-note-cancel]")){ REVIEW_EDIT = null; reviewRerender(); return; }
+      if(t.closest && (t.closest(".rv-edit") || t.closest(".rv-fh"))) return;
+      var row = t.closest ? t.closest(".rv-click") : null;
+      if(!row) return;
+      // a drag to select code is not a click on its line
+      var sel = window.getSelection ? String(window.getSelection() || "") : "";
+      if(sel) return;
+      REVIEW_EDIT = { key: key, view: view, f: parseInt(row.getAttribute("data-f"), 10), l: parseInt(row.getAttribute("data-l"), 10) };
+      reviewRerender();
+    }
+    function reviewKey(ev, view){
+      if(!ev.target || !ev.target.classList || !ev.target.classList.contains("rv-edit-in")) return;
+      if(ev.key === "Enter"){ ev.preventDefault(); ev.stopPropagation(); reviewAddNote(view); }
+      else if(ev.key === "Escape"){ ev.preventDefault(); ev.stopPropagation(); REVIEW_EDIT = null; reviewRerender(); }
+    }
     // ---- Tab-less sessions (2026-09-11): a claude process with no tab in its window ----
     var TABLESS_T = "⊘ no tab — a leftover process, or the Claude sidebar";
     var END_CONFIRM = "End this session's leftover claude process? It has no tab in its VS Code window. Its chat is saved and can be resumed.";
@@ -20874,25 +21256,40 @@ local HTML = [[
       bm.title = m.queued ? "Already queued behind another merge in this repo"
         : (m.ready ? "Tell the session to rebase, run the tests, fast-forward " + (m.base || "main") + " and remove its worktree"
                    : "Not ready: " + (probs[0] || "still checking"));
-      var pre = document.getElementById("dm-diff");
-      var showDiff = asking && MERGE_DIFF.key === it.key && MERGE_DIFF.text !== null;
-      if(showDiff){
-        if(pre.getAttribute("data-k") !== it.key){ pre.textContent = MERGE_DIFF.text || "(no diff)"; pre.setAttribute("data-k", it.key); }
-        pre.style.display = "block";
-      } else { pre.style.display = "none"; }
+      // 2026-12-07: since your Not yet, the line notes, the delta and the full diff (reviewRender)
+      reviewRender(it, asking);
     }
     function mergeAct(a){
       if(!selectedKey) return;
       var note = document.getElementById("dm-note");
+      if(a === "merge-hold"){
+        // 2026-12-07: a note still in its editor goes too; Shepherd folds the saved line notes into
+        // the Not yet note (core.reviewHoldNote) and clears them -- so does this working copy
+        if(REVIEW_EDIT && REVIEW_EDIT.key === selectedKey) reviewAddNote(REVIEW_EDIT.view);
+        REVIEW_EDIT = null;
+      }
       send(a, selectedKey, a === "merge-hold" ? (note.value || "") : "");
-      if(a === "merge-hold") note.value = "";
+      if(a === "merge-hold"){
+        note.value = "";
+        var st = REVIEW_LOCAL[selectedKey];
+        if(st && st.notes.length){ st.notes = []; st.rev++; }
+        reviewRerender();
+      }
     }
-    function mergeDiff(){ if(selectedKey) send("merge-diff", selectedKey); }
+    // Full diff opens the whole branch's diff at the bottom of the review, and closes it again.
+    function mergeDiff(){
+      if(!selectedKey) return;
+      var c = MERGE_DIFF[selectedKey] || (MERGE_DIFF[selectedKey] = {});
+      if(c.showFull){ c.showFull = false; if(REVIEW_EDIT && REVIEW_EDIT.view === "full") REVIEW_EDIT = null; reviewRerender(); return; }
+      send("merge-diff", selectedKey, "");
+    }
     window.ccMergeDiff = function(p){
       if(!p || typeof p.key !== "string") return;
-      MERGE_DIFF = { key: p.key, text: typeof p.text === "string" ? p.text : "" };
-      var pre = document.getElementById("dm-diff");
-      if(pre){ pre.removeAttribute("data-k"); }
+      var c = MERGE_DIFF[p.key] || (MERGE_DIFF[p.key] = {});
+      if(p.view === "delta") c.delta = p;
+      else { c.full = p; c.showFull = true; }
+      c.seq = (c.seq | 0) + 1;
+      if(REVIEW_EDIT && REVIEW_EDIT.key === p.key && REVIEW_EDIT.view === (p.view === "delta" ? "delta" : "full")) REVIEW_EDIT = null;
       if(p.key === selectedKey){ var it = findItem(selectedKey); if(it) renderMerge(it); }
     };
 

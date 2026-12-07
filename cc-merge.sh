@@ -188,7 +188,9 @@ cmd_request() {
         if [ "$(jq -r '.nonce // empty' "$claim" 2>/dev/null)" = "$nonce" ]; then
           local verdict note
           verdict="$(jq -r '.verdict // empty' "$claim" 2>/dev/null)"
-          note="$(jq -r '.note // empty' "$claim" 2>/dev/null | head -c 500)"
+          # 2026-12-07: 16000 bytes = core.MERGE_HOLD_NOTE_CHARS (4000) characters of UTF-8: a Not yet
+          # now carries Adam's line notes on the review's diff, a `path:line -- note` line each
+          note="$(jq -r '.note // empty' "$claim" 2>/dev/null | head -c 16000)"
           rm -f "$claim" "$DEC".parked.*
           if [ "$verdict" = "merge" ]; then
             update_req '.phase = "approved" | .approvedAt = $t' --argjson t "$(date +%s)"

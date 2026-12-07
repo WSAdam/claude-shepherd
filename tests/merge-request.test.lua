@@ -324,10 +324,23 @@ quiet(function() fx.mergeApprove("d1") end)
 check("Merge on a request that isn't ready is refused, nothing written", decision("d1") == nil and alerted("Can't merge fix/d1 yet") == 1)
 
 -- the full diff goes to the panel as data
+-- 2026-12-07 REQUIREMENT CHANGE (review delta): the diff runs as a background task now (it was a
+-- synchronous hs.execute on the click), and reaches the panel parsed, so this plays git by
+-- finishing that task; the assertion is the same -- the diff, as JSON data.
 js = {}
 quiet(function() fx.mergeDiff("b1") end)
+do
+  local dt
+  for _, t in ipairs(TASKS) do if tostring(t.args[2] or ""):find("--full-index", 1, true) then dt = t end end
+  local outFile = dt and tostring(dt.args[2]):match("> '([^']+)' 2> '[^']*'$")
+  if outFile then
+    os.execute('mkdir -p "' .. (outFile:match("^(.*)/[^/]+$") or ".") .. '"')
+    write(outFile, "diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -0,0 +1 @@\n+<script>x</script>\n")
+    quiet(function() dt.cb(0, "", "") end)
+  end
+end
 local pushed = table.concat(js, "\n")
-check("Full diff pushes the diff to the panel as JSON data", pushed:find("window.ccMergeDiff(", 1, true) ~= nil and pushed:find("diff --git", 1, true) ~= nil)
+check("Full diff pushes the diff to the panel as JSON data", pushed:find("window.ccMergeDiff(", 1, true) ~= nil and pushed:find("app.txt", 1, true) ~= nil)
 
 -- 2026-09-11 live: a finished merge ("merged -- close its tab yourself") turned the card red with
 -- nothing to press. A finished card has Dismiss (and Close tab); a live request can't be dismissed.

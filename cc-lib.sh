@@ -690,6 +690,8 @@ cc_lease_prune() {
 # cc-guard/<key>.<guard> (2026-10-02): the Stop guards' once-markers, every guard's.
 # cc-merge/<key>.notyet (2026-10-03): the commit Adam answered Not yet for (cc-merge.sh), which the
 # unfinished-unit reminder doesn't push back at him.
+# cc-merge/<key>.review.json (2026-12-07): Adam's seen marks and line notes on the merge review,
+# Shepherd's own file, kept across Not yets until the merge.
 # cc-cross/ (2026-10-14) is keyed by crossing, and kept on purpose: cc_cross_prune drops only stale
 # parts and old decided records (a pending crossing outlives /clear and SessionEnd).
 # KEEP THE FILE SET IN SYNC with FX.removeStatus in claude-dashboard.lua.
@@ -702,6 +704,7 @@ cc_remove() {
     "$CC_MERGE_DIR/$1.decision".parked.* "$CC_MERGE_DIR/$1.decision".tmp.* \
     "$CC_MERGE_DIR/$1.checker.json" "$CC_MERGE_DIR/$1.checker.json".tmp.* \
     "$CC_MERGE_DIR/$1.notyet" "$CC_MERGE_DIR/$1.notyet".tmp.* \
+    "$CC_MERGE_DIR/$1.review.json" "$CC_MERGE_DIR/$1.review.json".tmp.* \
     "$CC_ASK_DIR/$1.answer" "$CC_ASK_DIR/$1.answer".claim.* \
     "$CC_ASK_DIR/$1.answer".tmp.* \
     "$CC_NOTES_DIR/$1.due-at" "$CC_NOTES_DIR/$1.due-at".tmp.* "$CC_NOTES_DIR/$1.notes-asked" 2>/dev/null || true
