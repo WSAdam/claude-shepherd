@@ -547,6 +547,9 @@ echo ""
 echo "== lua: Claude Code compatibility -- the version trigger (new, same, unreadable), each check on literal and real fixtures (no message.usage, a missing session field, an unknown hook event), the check's shell command run for real, the once-per-version alert, Diagnostics (stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/compat.test.lua" || fail=1
 echo ""
+echo "== lua: Diagnostics says when the headless claude is older than the sessions' -- versions read from --version output, the session files and extension folders; the row for each case; one background --version per binary, cached, retried, its backstop (stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/claude-drift.test.lua" || fail=1
+echo ""
 echo "== node: Diagnostics' section header -- where the compatibility rows start, escaped (behavioral, runs the shipped doctorRowsHtml) =="
 node "$DIR/diagnostics-sections.test.js" || fail=1
 echo ""

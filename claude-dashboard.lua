@@ -1840,6 +1840,103 @@ function FX.compactCliCheck(queue)
   if FX._compactCliTask then FX._compactCliTask:start() end
 end
 
+-- ---- Headless claude version drift (2026-12-07, mining round 5) -------------------------------
+-- The claude the headless jobs run (FX._headlessBin, the binary FX.runHeadless launches) asked its
+-- version once per binary -- its real path, size and mtime, so `claude update` re-pointing the
+-- symlink or replacing the file asks again -- by a background hs.task, only when Diagnostics opens.
+-- Kept in hs.settings; a binary that gave no version is asked again after core.CLAUDE_DRIFT.retrySeconds.
+-- State on FX: the main chunk is at Lua's 200-local cap.
+FX.CLAUDE_VERSION_KEY = "ccHeadlessClaude"
+FX._claudeVersion = { job = nil, failed = nil }
+
+-- { bin, version } once known, { bin, checking = true } while asked, { bin, failed = why } when it
+-- gave none, { } with no binary at all.
+function FX.headlessClaudeVersion()
+  if not FX._headlessBin then FX._headlessBin = FX.claudeBinPath() end
+  local bin = FX._headlessBin
+  if type(bin) ~= "string" or bin == "" then return {} end
+  local real = hs.fs.pathToAbsolute(bin) or bin
+  local a = hs.fs.attributes(real)
+  if type(a) ~= "table" then return { bin = bin, failed = "not found" } end
+  local sig = tostring(a.size) .. ":" .. tostring(a.modification)
+  local c = hs.settings.get(FX.CLAUDE_VERSION_KEY)
+  if type(c) == "table" and c.path == real and c.sig == sig and core.compatVersion(c.version) then
+    return { bin = bin, version = c.version }
+  end
+  local cv = FX._claudeVersion
+  if cv.job and cv.job.path == real and cv.job.sig == sig then return { bin = bin, checking = true } end
+  local fl = cv.failed
+  if fl and fl.path == real and fl.sig == sig and FX.now() - fl.at < core.CLAUDE_DRIFT.retrySeconds then
+    return { bin = bin, failed = fl.why }
+  end
+  if cv.job then   -- an older binary's run: superseded
+    local old = cv.job
+    cv.job = nil
+    if old.timer then pcall(function() old.timer:stop() end) end
+    if old.task then pcall(function() old.task:terminate() end) end
+  end
+  FX.claudeVersionStart(real, sig)
+  if cv.job then return { bin = bin, checking = true } end
+  return { bin = bin, failed = (cv.failed and cv.failed.why) or "couldn't run it" }
+end
+
+function FX.claudeVersionStart(real, sig)
+  local cv = FX._claudeVersion
+  local job = { path = real, sig = sig }
+  local function done(version, why)
+    if cv.job ~= job then return end
+    cv.job = nil
+    if job.timer then pcall(function() job.timer:stop() end); job.timer = nil end
+    if version then
+      hs.settings.set(FX.CLAUDE_VERSION_KEY, { path = real, sig = sig, version = version })
+      cv.failed = nil
+      print("[cc-dashboard] ✅ the headless claude (" .. real .. ") is " .. version)
+    else
+      cv.failed = { path = real, sig = sig, at = FX.now(), why = why }
+      print("[cc-dashboard] ⚠️ couldn't read the headless claude's version (" .. real .. "): " .. tostring(why))
+    end
+    -- Diagnostics open? Show the answer (the webview asks again only while its overlay shows)
+    if wv then pcall(function() wv:evaluateJavaScript("window.ccDoctorRefresh && window.ccDoctorRefresh()") end) end
+  end
+  local ok = pcall(function()
+    local myTask
+    myTask = hs.task.new(real, function(code, out, err)
+      if job.task ~= myTask then return end
+      local v = core.claudeVersionFromOutput(out) or core.claudeVersionFromOutput(err)
+      done(v, (not v) and ("exit " .. tostring(code)) or nil)
+    end, { "--version" })
+    if not myTask then error("task create failed") end
+    job.task = myTask
+    cv.job = job
+    myTask:start()
+    -- Backstop: a hung `--version` never holds the check. RETAINED on the job.
+    job.timer = hs.timer.doAfter(core.CLAUDE_DRIFT.taskSeconds, function()
+      job.timer = nil
+      if cv.job ~= job then return end
+      pcall(function() job.task:terminate() end)
+      done(nil, "timed out after " .. core.CLAUDE_DRIFT.taskSeconds .. "s")
+    end)
+  end)
+  if not ok then
+    cv.job = nil
+    cv.failed = { path = real, sig = sig, at = FX.now(), why = "couldn't run it" }
+    print("[cc-dashboard] ❌ couldn't start " .. real .. " --version")
+  end
+end
+
+-- Diagnostics' facts (core.claudeDriftRow): the headless claude's version, and what sessions run --
+-- the session files' newest `version`, else the newest installed VS Code/Cursor extension folder.
+function FX.claudeDriftFacts()
+  local f = FX.headlessClaudeVersion()
+  local home = os.getenv("HOME") or ""
+  local exts = {}
+  for _, root in ipairs({ home .. "/.vscode/extensions", home .. "/.cursor/extensions" }) do
+    for _, n in ipairs(FX.readDir(root)) do exts[#exts + 1] = n end
+  end
+  f.sessions = core.sessionsClaudeVersion(FX.readSessions(), exts)
+  return f
+end
+
 -- Read + parse + filter the ledger. opts = { session, sinceTs, untilTs, types,
 -- limit }. Caps the slice (newest-first) so a huge ledger can't bloat the webview
 -- payload; limit <= 0 disables the cap (the export/review full-data paths).
@@ -2054,6 +2151,8 @@ function FX.doctorStatus()
     mailbox = FX.mailboxFacts(),   -- 2026-09-29: messages waiting in the session mailbox
     -- 2026-09-29: auto-compact -- the override in settings.json, and each installed claude reading it
     compact = (function() local okc, f = pcall(FX.compactFacts, cfg); return okc and f or nil end)(),
+    -- 2026-12-07: is the headless claude (checker, coach, audit) older than what sessions run?
+    claudeDrift = (function() local okc, f = pcall(FX.claudeDriftFacts); return okc and f or nil end)(),
     -- 2026-09-29: Claude Code compatibility -- the last check of a new version, its own section
     ccCompat = (function() local okc, f = pcall(FX.compatDoctorFacts); return okc and f or nil end)(),
   })
@@ -20678,6 +20777,9 @@ local HTML = [[
       var body = document.getElementById("doc-body"); if(!body) return;
       body.innerHTML = doctorRowsHtml(rows) || '<div class="tl-empty">No checks.</div>';
     };
+    // 2026-12-07: a background check finished (the headless claude's version) -- ask again, only
+    // while Diagnostics is open (a closed one is gathered fresh when it opens)
+    window.ccDoctorRefresh = function(){ var d = document.getElementById("doctor"); if(d && d.classList.contains("show")) send("open-doctor-view"); };
     // ---- Hidden sessions overlay: restore anything hidden off the grid -------
     // A hidden session is still running and still managed; this is the way back.
     function openHidden(){ send("open-hidden-view"); document.getElementById("hiddenview").classList.add("show"); }

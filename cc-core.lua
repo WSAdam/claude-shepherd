@@ -22500,6 +22500,107 @@ do
   end
 end
 
+-- ---- Headless claude version drift (2026-12-07, mining round 5) ----
+-- Shepherd's headless jobs (merge checker, coach, find-only audit, MCP Re-check) run the claude on
+-- the login shell's PATH; VS Code and Cursor sessions run the extension's bundled one. With
+-- autoUpdates off the CLI stays put while the extension moves on (2.1.175 vs 2.1.337 on Adam's Mac,
+-- 2026-12-07), and a headless run quietly lacks what the sessions have. The sessions' version comes
+-- from ~/.claude/sessions/<pid>.json (read anyway: no process, no tokens), else the newest installed
+-- extension folder; the headless one from `<bin> --version`, run by FX in the background, once per
+-- binary. Diagnostics gets one row.
+M.CLAUDE_DRIFT = {
+  taskSeconds = 30,     -- the `--version` run's backstop
+  retrySeconds = 600,   -- a binary that gave no version is asked again after this long
+}
+do
+  -- is version a ("a.b.c") newer than b? Numbers, not text: 2.10.0 > 2.9.9.
+  function M.claudeVersionNewer(a, b)
+    a, b = M.compatVersion(a), M.compatVersion(b)
+    if not a or not b then return false end
+    local x, y = {}, {}
+    for n in a:gmatch("%d+") do x[#x + 1] = tonumber(n) end
+    for n in b:gmatch("%d+") do y[#y + 1] = tonumber(n) end
+    for i = 1, 3 do
+      if x[i] ~= y[i] then return x[i] > y[i] end
+    end
+    return false
+  end
+
+  -- The version in `claude --version`'s output ("2.1.175 (Claude Code)"), or nil. Lines are walked
+  -- with find (never a *-quantified pattern over the whole text), so a warning before it is skipped.
+  function M.claudeVersionFromOutput(text)
+    if type(text) ~= "string" then return nil end
+    local pos = 1
+    while pos <= #text do
+      local nl = text:find("\n", pos, true)
+      local line = text:sub(pos, (nl or #text + 1) - 1)
+      local v = M.compatVersion(line)
+      if v then return v end
+      if not nl then break end
+      pos = nl + 1
+    end
+    return nil
+  end
+
+  -- What sessions run: { version, source = "sessions" } from the newest version any session file
+  -- carries (what really runs now); with none, { version, source = "extension" } from the newest
+  -- anthropic.claude-code-<v>-* folder (what the next editor session runs); else nil.
+  function M.sessionsClaudeVersion(registry, extNames)
+    local v = M.compatNewestVersion(registry)
+    if v then return { version = v, source = "sessions" } end
+    local best
+    for _, n in ipairs(type(extNames) == "table" and extNames or {}) do
+      local x = M.compatVersion(tostring(n):match("^anthropic%.claude%-code%-(%d+%.%d+%.%d+)"))
+      if x and (not best or M.claudeVersionNewer(x, best)) then best = x end
+    end
+    if best then return { version = best, source = "extension" } end
+    return nil
+  end
+
+  local JOBS = "Shepherd's merge checker, coach, find-only audit and MCP Re-check"
+
+  -- Diagnostics' row, or nil with no facts. f = { bin, version, checking, failed,
+  -- sessions = { version, source } } (FX.claudeDriftFacts).
+  function M.claudeDriftRow(f)
+    if type(f) ~= "table" then return nil end
+    local function row(label, status, detail, fix) return { label = label, status = status, detail = detail, fix = fix } end
+    local bin = type(f.bin) == "string" and f.bin ~= "" and f.bin or nil
+    if not bin then
+      return row("No claude for Shepherd's headless jobs", "warn",
+                 JOBS .. " run claude, and none was found on your login shell's PATH or in an editor extension",
+                 "install Claude Code's CLI, or set spawn.claudeBin in ~/.claude/cc-config.json")
+    end
+    local hv = M.compatVersion(f.version)
+    if not hv then
+      if f.checking then
+        return row("Checking the headless claude's version…", "info", bin .. " --version, in the background")
+      end
+      return row("Can't read the headless claude's version", "warn",
+                 bin .. " --version gave no version" .. ((type(f.failed) == "string" and f.failed ~= "") and (" (" .. f.failed .. ")") or "")
+                 .. " -- " .. JOBS .. " run it",
+                 "run it in a terminal: " .. bin .. " --version")
+    end
+    local s = type(f.sessions) == "table" and f.sessions or {}
+    local sv = M.compatVersion(s.version)
+    if not sv then
+      return row("Headless claude " .. hv, "info",
+                 JOBS .. " run " .. bin .. "; no live session or installed extension says which version your sessions run")
+    end
+    local theirs = (s.source == "extension") and ("the installed VS Code/Cursor extension is " .. sv)
+                   or ("your sessions run " .. sv)
+    if M.claudeVersionNewer(sv, hv) then
+      return row("Headless claude " .. hv .. " is older than your sessions' " .. sv, "warn",
+                 JOBS .. " run " .. bin .. ", Claude Code " .. hv .. "; " .. theirs
+                 .. " -- a headless run can lack a setting, model or flag your sessions have",
+                 "update the CLI: " .. bin .. " update")
+    end
+    if hv == sv then
+      return row("Headless claude matches your sessions (" .. hv .. ")", "ok", JOBS .. " run " .. bin .. "; " .. theirs)
+    end
+    return row("Headless claude " .. hv .. " is newer than your sessions' " .. sv, "ok", JOBS .. " run " .. bin .. "; " .. theirs)
+  end
+end
+
 function M.doctorChecks(facts)
   facts = (type(facts) == "table") and facts or {}
   local rows = {}
@@ -22617,6 +22718,10 @@ function M.doctorChecks(facts)
 
   -- (2026-11-19: the transcript keeper's rows -- cleanupPeriodDays with its offer, the kept copies --
   -- went with the keeper)
+
+  -- 2026-12-07: is the headless claude older than what sessions run? (FX.claudeDriftFacts)
+  local drift = M.claudeDriftRow(facts.claudeDrift)
+  if drift then rows[#rows + 1] = drift end
 
   local n = tonumber(facts.sessions) or 0
   add(n .. " live session" .. ((n == 1) and "" or "s"), "info", "tiles currently tracked")

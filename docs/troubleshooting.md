@@ -18,6 +18,7 @@ info •, and some carry a fix. **Re-check** runs it again.
 | Audit ledger | On or off, its size, and a warning over 50 MB | Lower `ledger.retentionDays` (shown) |
 | Mailbox | How many [mailbox](automation.md#session-mailbox) messages wait, per session | They arrive at each session's next turn end or start |
 | Auto-compact | `settings.json` carries the override, and every installed claude still reads it ([Auto-compact with notes](automation.md#auto-compact-with-notes)) | ⚙ Settings → Auto-compact: Save with it on, or check Claude Code's changelog (shown) |
+| Headless claude | The claude that the merge checker, coach, find-only audit and MCP Re-check run (your login shell's, or `spawn.claudeBin`) is no older than your sessions' claude. A warning names both versions. Your sessions' version is the newest `version` in `~/.claude/sessions/<pid>.json`. With no live session, it is the newest installed VS Code/Cursor extension. The headless version comes from `<claude> --version`, run in the background once per binary. While that runs the row says Checking | `<claude> update` (shown). With `autoUpdates` off, the CLI never updates itself |
 | Live sessions | How many tiles are tracked (info) | |
 | Claude Code compatibility | Its own section: whether the newest Claude Code version still has what Shepherd reads ([below](#claude-code-compatibility)) | Check Claude Code's changelog (shown) |
 
