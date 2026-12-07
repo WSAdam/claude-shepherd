@@ -118,6 +118,9 @@ echo ""
 echo "== bash: installer =="
 bash "$DIR/install.test.sh" || fail=1
 echo ""
+echo "== bash: Claude Code's attribution ships off -- fresh install, upgrade, and a user's own attribution / includeCoAuthoredBy kept whole =="
+bash "$DIR/attribution-defaults.test.sh" || fail=1
+echo ""
 echo "== bash: suites ignore CC_* variables from the calling shell =="
 bash "$DIR/hermetic-env.test.sh" || fail=1
 echo ""

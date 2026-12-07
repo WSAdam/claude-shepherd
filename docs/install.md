@@ -46,7 +46,10 @@ before it touches your Claude or Hammerspoon settings and says what to fix.
 - **Claude Code settings the workflow relies on**
   ([defaults/claude-settings.json](../defaults/claude-settings.json)): worktrees branch from your
   current HEAD, Remote Control at startup, push notifications, effort high. Each is added only
-  where you haven't set it yourself. Plus **permission deny rules** that enforce the methodology's
+  where you haven't set it yourself. **No AI attribution**: Claude Code's `attribution` setting
+  with an empty commit and PR text and no session link, so sessions add no `Co-Authored-By` or
+  `Claude-Session` trailer and no "Generated with Claude Code" line. If you have already set
+  `attribution` (or the older `includeCoAuthoredBy`), yours is kept as it is. Plus **permission deny rules** that enforce the methodology's
   secrets rules instead of just stating them: `git add -f` and `git add --force` (both spellings),
   and writing `.env.example` / `.env.sample` / `.env.template`. Reading `.env` is *not* denied,
   because sessions legitimately need it. If you already keep a `permissions.deny` list, yours is

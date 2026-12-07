@@ -3,6 +3,7 @@
   "remoteControlAtStartup": true,
   "agentPushNotifEnabled": true,
   "effortLevel": "high",
+  "attribution": { "commit": "", "pr": "", "sessionUrl": false },
   "permissions": {
     "deny": [
       "Bash(git add -f:*)",

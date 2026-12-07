@@ -444,6 +444,11 @@ for f in $RETIRED_HOOKS; do rm -f "$CLAUDE_DIR/$f"; done
 # array element by INDEX, so a user with a deny list of their own would keep theirs at index 0 and
 # never get ours, and a shorter list would be interleaved by index. Their entries keep their place
 # at the front; ours are appended only where absent; no duplicates either way.
+# attribution (2026-12-07: Adam never wants AI attribution in a commit or PR) is ONE choice, added
+# whole or not at all: only to a settings.json with neither `attribution` nor the older
+# includeCoAuthoredBy. The leaf walk filled pr/sessionUrl around a user's own commit text, and a
+# boolean `attribution` (valid: false = all off) threw inside getpath and the catch dropped EVERY
+# default.
 DEFAULT_CLAUDE_SETTINGS="$HERE/defaults/claude-settings.json"
 if have_jq && [ -r "$DEFAULT_CLAUDE_SETTINGS" ] && [ -f "$SETTINGS" ] && jq -e . "$SETTINGS" >/dev/null 2>&1; then
   filled="$(jq --argjson d "$(cat "$DEFAULT_CLAUDE_SETTINGS")" '
@@ -451,8 +456,10 @@ if have_jq && [ -r "$DEFAULT_CLAUDE_SETTINGS" ] && [ -f "$SETTINGS" ] && jq -e .
     | ($d.permissions.deny // []) as $ours
     | try (
         (reduce ($d | paths(type != "object" and type != "array")
-                    | select(.[0:2] != ["permissions", "deny"])) as $p (.;
+                    | select(.[0:2] != ["permissions", "deny"] and .[0] != "attribution")) as $p (.;
            if getpath($p) == null then setpath($p; $d | getpath($p)) else . end))
+        | (if $d.attribution == null or has("attribution") or has("includeCoAuthoredBy") then .
+           else .attribution = $d.attribution end)
         | (try getpath(["permissions", "deny"]) catch "unreadable") as $theirs
         | if ($ours | length) == 0 or $theirs == "unreadable"
              or ($theirs != null and ($theirs | type) != "array")
