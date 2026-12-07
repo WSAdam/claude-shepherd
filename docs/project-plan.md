@@ -49,6 +49,38 @@ For a project that already shipped, one comment in the stories file names the st
 done before the plan existed, so they don't read as not started:
 `<!-- plan-baseline: US-001..US-140, US-150 -->`.
 
+## Waiting, parked and dropped stories
+
+A note at the end of a story's line gives it a **state** beside its stage:
+
+| Note | State | What changes |
+|---|---|---|
+| `_(after US-012, US-014)_` | Waiting | Until each of those is Verified (or shipped before the plan), the story reads **waiting on US-012**. Its stage is still derived from its checks. `/pm next` skips it. A story waiting on an id no story or journey declares is reported. |
+| `_(parked: when the payments API ships)_` | Parked | Out of `/pm next`, the counts and the card chip. `/pm status` and `/pm next` list it with its condition, so you can bring it back by deleting the note. |
+| `_(dropped 2026-12-07: nobody asked for it)_` | Dropped | Out of every count and the chip, and its checks stop counting. The line and its id stay; ids are never reused. |
+
+The date and the text after the colon are optional. A note that merely starts with the word,
+like `_(dropped connection)_`, is an ordinary edge-state note.
+
+## Milestones and close-outs
+
+`spec.md`'s milestone table is read too: a row whose first cell is `M0`, `M1` … is that
+milestone, its title the next cell, its stories every id in the rest of the row. `cc-pm.sh
+status` lists each milestone with how many of its stories are verified and which are short.
+
+`/pm close M1` closes one out: its stories and their stages, whether the last close-out's action
+items got done, and a verdict:
+
+- **accepted**: every story Verified, nothing open;
+- **accepted with open items**: every story Verified, something else still open (a journey, a
+  parked story, an old action item);
+- **not accepted**: a story short of Verified. Only you can override that, through the
+  question on the card.
+
+It proposes action items for the next milestone, lessons for later sessions (filed with
+`cc-lesson.sh`, the ones you pick) and `DECISIONS.md` entries for you to add. It records the
+close-out in `spec/product/close-outs.md` and changes no stage.
+
 ## `/pm`
 
 Type `/pm` in a session in the project, or ask in plain words ("where are we on this project",
@@ -61,8 +93,10 @@ Type `/pm` in a session in the project, or ask in plain words ("where are we on 
 | `/pm add <ask>` | Scope control. Places a new ask: already covered, a change to a story, a new story, or against a non-goal. In the last case it asks you before scope grows. |
 | `/pm next` | Recommends the next units of work, and offers to run them in sequence or as a batch. |
 | `/pm verify US-012` | An evidence pass: finds and runs the test behind each check, flags a ticked check with no evidence, writes a journey's click-through. It never signs off. |
+| `/pm verify --walk` | My List's To verify lane as one ordered manual pass, grouped by what has to be running (nothing, the app, a browser). Each step names its `TODO.md` line. It never ticks or verifies anything. |
 | `/pm status` | Where things stand, and what needs you. |
 | `/pm report stakeholders` | A plain-language where-we-are for someone outside the work. |
+| `/pm close M1` | A milestone close-out: its stories, a verdict, the last close-out's action items, and proposed lessons and `DECISIONS.md` entries. Changes no stage. |
 
 Questions come through AskUserQuestion, so with Shepherd running you answer them from buttons on
 the session's card. The interview modes run only in a session you are driving; a batch unit never
@@ -76,7 +110,12 @@ on your click and what has drifted. The plan is the project's main checkout's, w
 you select.
 
 Its card carries a quiet chip, **📐 9/24 ✔**: verified stories out of the tracked ones, then
-anything that has drifted. It never makes a card need you.
+anything that has drifted. It never makes a card need you. Parked and dropped stories aren't
+tracked, so they aren't in it.
+
+On the tab a waiting story's stage reads **Planned · waiting on US-012**; a parked or dropped one
+reads **Parked** or **Dropped**, dimmed, with its condition or reason beside it, and its area's
+roll-up leaves it out.
 
 When a branch adds or ticks a story's checks, the [merge checker](merging-and-batches.md#story-checks-does-the-diff-deliver-what-the-branch-ticked)
 reports, for each one, whether the diff delivers it and whether a test would fail without it. It's

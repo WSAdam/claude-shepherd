@@ -55,7 +55,8 @@ block() { awk -v want="\`\`\`md $1" '$0 == want { on = 1; next } on && /^```[[:s
 block "user-stories.md" > "$P/spec/product/user-stories.md"
 block "flows.md" > "$P/spec/product/flows.md"
 block "TODO.md" > "$P/TODO.md"
-for f in spec/product/user-stories.md spec/product/flows.md TODO.md; do
+block "spec.md" > "$P/spec/product/spec.md"
+for f in spec/product/user-stories.md spec/product/flows.md TODO.md spec/product/spec.md; do
   assert_eq "formats.md has an example for $f" "yes" "$([ -s "$P/$f" ] && echo yes || echo no)"
 done
 P="$(cd "$P" && pwd -P)"
@@ -68,16 +69,53 @@ assert_eq "...no id declared twice" "0" "$(q '.dupes | length')"
 assert_eq "...no check naming an id no story has" "0" "$(q '.orphans | length')"
 assert_eq "...and no journey listing a story that isn't there" "0" "$(q '[.flows[].unknown[]] | length')"
 assert_eq "the stages are the ones formats.md says they are" \
-  "US-001=baseline US-002=toverify US-003=progress US-004=planned US-005=scoped" \
-  "$(q '[.stories[] | .id + "=" + .stage] | join(" ")')"
+  "US-001=baseline US-002=toverify US-003=progress US-004=planned US-005=scoped US-006=scoped US-007=scoped US-008=scoped" \
+  "$(q '[.stories | sort_by(.id)[] | .id + "=" + .stage] | join(" ")')"
+# 2026-12-07 (mining round 5): a story waits, is parked or is dropped by a note in its line
+assert_eq "...and the states too" \
+  "US-001=active US-002=active US-003=active US-004=active US-005=active US-006=waiting:US-003 US-007=parked US-008=dropped" \
+  "$(q '[.stories | sort_by(.id)[] | .id + "=" + .state + (if .state == "waiting" then ":" + (.waitingOn | join(",")) else "" end)] | join(" ")')"
+assert_eq "...the parked one with its when, the dropped one with its date" "when the accountant asks for one|2026-12-07" \
+  "$(q '[(.stories[] | select(.id == "US-007") | .stateNote), (.stories[] | select(.id == "US-008") | .stateDate)] | join("|")')"
+assert_eq "...and neither is counted" "6" "$(q .counts.stories)"
 assert_eq "...the journeys too" "F-01=toverify/live F-02=scoped/-" \
   "$(q '[.flows[] | .id + "=" + .stage + "/" + (.sub // "-")] | join(" ")')"
 assert_eq "...and the one item with no story is counted as unlinked, not as an error" "1" "$(q '.unlinked | length')"
+assert_eq "the milestone table parses as formats.md says: each milestone and the stories short of Verified" \
+  "M0=US-002,US-003 M1=US-004,US-006" \
+  "$(q '[.milestones[] | .id + "=" + (.short | join(","))] | join(" ")')"
 claim="$(tr '\n' ' ' < "$FM" | tr -s ' ')"
 for want in "US-001 Shipped before plan" "US-002 To verify" "US-003 In progress" "US-004 Planned" "US-005 Scoped" \
-            "F-01 To verify (needs live run)" "F-02 Scoped"; do
+            "US-006 Scoped, waiting on US-003" "US-007 Parked" "US-008 Dropped" \
+            "F-01 To verify (needs live run)" "F-02 Scoped" "M0 is short of US-002 and US-003"; do
   case "$claim" in *"$want"*) r=yes ;; *) r=no ;; esac
   assert_eq "formats.md says so in words: $want" "yes" "$r"
+done
+
+# ---- /pm close and /pm verify --walk (mining round 5, 2026-12-07) ----
+# Skill text: what can drift silently is a mode the hint doesn't offer, or a promise the text drops.
+assert_eq "the argument hint offers close" "1" "$(printf '%s\n' "$fm" | grep -c '^argument-hint: .*|close')"
+assert_eq "the description names close and verify --walk" "yes" \
+  "$(printf '%s\n' "$fm" | grep -q 'close <milestone>' && printf '%s\n' "$fm" | grep -q 'verify --walk' && echo yes || echo no)"
+sec() { awk -v want="$1" 'index($0, want) == 1 { on = 1; print; next } on && /^## / { exit } on { print }' "$SK"; }
+close="$(sec '## close')"
+for want in "accepted" "accepted with open items" "not accepted" "AskUserQuestion" "cc-lesson.sh" "DECISIONS.md" \
+            "changes no stage" "close-outs.md" "action items"; do
+  case "$close" in *"$want"*) r=yes ;; *) r=no ;; esac
+  assert_eq "/pm close's section says: $want" "yes" "$r"
+done
+walk="$(sec '## verify --walk')"
+for want in "toVerify" "nothing" "app" "browser" "never ticks" "My List"; do
+  case "$walk" in *"$want"*) r=yes ;; *) r=no ;; esac
+  assert_eq "/pm verify --walk's section says: $want" "yes" "$r"
+done
+nxt="$(sec '## next')"
+for want in "waiting" "parked" "dropped"; do
+  case "$nxt" in *"$want"*) r=yes ;; *) r=no ;; esac
+  assert_eq "/pm next's section says what it does with a $want story" "yes" "$r"
+done
+for name in "Waiting" "Parked" "Dropped"; do
+  assert_eq "the skill explains the state \"$name\"" "yes" "$(grep -q "| $name |" "$SK" && echo yes || echo no)"
 done
 
 finish

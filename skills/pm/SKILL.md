@@ -7,13 +7,15 @@ description: >-
   feature ("help me scope this", "set up the plan for this project"), where the project stands
   ("where are we", "what's done", "is the checkout story finished"), what to do next ("what
   should we build next"), whether a new ask fits ("should we add X", "is this in scope"), to
-  verify a story or journey, or for a status report. Modes: init (interview, then spec + user
-  stories with ids + journeys), status, next, plan <story id>, add <ask>, verify <id or area>,
-  report. NOT for building a story's code (do that as normal work, then /pm verify), NOT for
-  rune's .rune specs (rune:spec), and NOT a place to mark anything verified: only the user's own
-  click in Shepherd's My List does that.
+  verify a story or journey, for a status report, or to close out a milestone ("is M1 done",
+  "close out the milestone"). Modes: init (interview, then spec + user stories with ids +
+  journeys), status, next, plan <story id>, add <ask>, verify <id or area>, verify --walk (the
+  To verify lane as one ordered manual pass), report, close <milestone> (a close-out with a
+  verdict, lessons and decisions to record). NOT for building a story's code (do that as normal
+  work, then /pm verify), NOT for rune's .rune specs (rune:spec), and NOT a place to mark
+  anything verified: only the user's own click in Shepherd's My List does that.
 user-invocable: true
-argument-hint: "[init|status|next|plan|add|verify|report] [story id, flow id, or the ask]"
+argument-hint: "[init|status|next|plan|add|verify|report|close] [story id, flow id, milestone, --walk, or the ask]"
 ---
 <!-- shepherd-skill: installed by Claude Shepherd (install.sh); its uninstall removes this folder -->
 
@@ -52,6 +54,18 @@ So the way to move a story forward is to do the work and tick its checks in `TOD
 way to finish it is for the user to look and click. You never write a stage anywhere, and you
 never claim a story is verified or done on your own word. Say what the evidence shows.
 
+A story can also carry a **state**, from a note in its own line (exact grammar in `formats.md`).
+`cc-pm.sh` reads it into the story's `state` (`active`, `waiting`, `parked`, `dropped`):
+
+| State | Note in the story's line | Means |
+|---|---|---|
+| Waiting | `_(after US-012, US-014)_` | Its groundwork isn't Verified yet. Its stage is still derived; it reads "waiting on US-012" (`waitingOn`), and `next` skips it. An id nobody declares is listed in `afterUnknown`. |
+| Parked | `_(parked: when <condition>)_` | On hold until the condition holds. Out of `next` and the counts; `status` and `next` list it so the user can bring it back (delete the note). |
+| Dropped | `_(dropped 2026-12-07: why)_` | Won't be built. Out of every count and the card chip; its checks no longer count. The line and its id stay. |
+
+Writing one of these notes is an edit to the story's text, so it goes through `add` (scope
+control) or a direct ask from the user, never on your own initiative.
+
 ## Rules that hold in every mode
 
 - **Start from the facts.** Run `~/.claude/cc-pm.sh status --json` first, every time. It names
@@ -72,10 +86,10 @@ never claim a story is verified or done on your own word. Say what the evidence 
 - **Ask with AskUserQuestion**, never with a question in prose at the end of a turn. Put the
   recommended option first and keep options short: with Shepherd running, the question is
   answered from buttons on the session's card.
-- **Interviews are for a session the user is driving.** `init`, `add` and `next` talk to the
-  user. If Shepherd started this session for a batch unit or a checklist-run item, or you are a
-  subagent, do not run them: name the ask in your final message instead. `status`, `verify`,
-  `plan` and `report` are fine anywhere.
+- **Interviews are for a session the user is driving.** `init`, `add`, `next` and `close` talk
+  to the user. If Shepherd started this session for a batch unit or a checklist-run item, or you
+  are a subagent, do not run them: name the ask in your final message instead. `status`,
+  `verify` (with or without `--walk`), `plan` and `report` are fine anywhere.
 - **Leave the plan committed.** When a mode changed `spec/product/*`, commit those files alone
   (plus `TODO.md` if the project tracks it), with a plain message, and never push. An
   uncommitted spec edit on main blocks other checks. If the project's own rules say not to
@@ -85,9 +99,10 @@ never claim a story is verified or done on your own word. Say what the evidence 
 
 ## Picking the mode
 
-An explicit first word wins: `init`, `status`, `next`, `plan`, `add`, `verify`, `report`.
-Otherwise infer it from what was asked, and when nothing else fits: `status` if a plan exists,
-`init` if `plan` is `none` or `no-ids`. Say which mode you picked in one line before you start.
+An explicit first word wins: `init`, `status`, `next`, `plan`, `add`, `verify`, `report`,
+`close`. `verify --walk` is its own mode (below). Otherwise infer it from what was asked, and
+when nothing else fits: `status` if a plan exists, `init` if `plan` is `none` or `no-ids`. Say
+which mode you picked in one line before you start.
 
 ## init: establish the plan
 
@@ -147,9 +162,16 @@ From the status and the spec's milestone ladder, recommend the next **one to thr
 work**. Prefer, in order: checks that are ticked but waiting on a live run you can do now;
 stories In progress (finish before starting); the journey closest to provable; the earliest
 unfinished milestone. For each unit give a slug, the story ids, and the checks it must tick.
-A story with no checks gets `plan` first. Then ask the user how to run them (AskUserQuestion):
-here, one after another, or as a parallel batch when they don't touch the same code. For a
-batch, follow the project's own batch instructions (with Shepherd: `cc-fleet.sh propose`).
+A story with no checks gets `plan` first.
+
+Only stories whose `state` is `active` are candidates. Skip a `waiting` story, and if it is
+the obvious next one, recommend what it waits on (its `waitingOn`) instead. Never recommend a
+`parked` or `dropped` story. After the recommendation, list every parked story with its
+condition (`stateNote`) in one line each, so the user can bring one back.
+
+Then ask the user how to run them (AskUserQuestion): here, one after another, or as a parallel
+batch when they don't touch the same code. For a batch, follow the project's own batch
+instructions (with Shepherd: `cc-fleet.sh propose`).
 
 ## verify `<story id | flow id | area>`: an evidence pass
 
@@ -165,12 +187,41 @@ You are checking, not signing off.
   script), drive it and report what you saw. If only a human can, hand the steps to the user.
 - End with exactly what is left for the user: the lines to look at and click in My List.
 
+## verify --walk `[id | area]`: the To verify lane as one manual pass
+
+Everything the user still has to look at, as **one ordered walk** they can do in a sitting.
+You write the walk; the user walks it. It never ticks, unticks or verifies anything, and you
+don't run the checks for them (that is plain `verify`).
+
+1. Take `toVerify` from `cc-pm.sh status --json`: every `TODO.md` line ticked (`[x]` or `[~]`)
+   that the user hasn't checked off in My List, in file order, with its `box`, `live` flag,
+   `mark` and the `ids` it leads with. A check of a dropped story is already left out. With an
+   id or area argument, keep only the lines that lead with those stories' ids.
+2. **Group the steps by what has to be running**, in this order, so each thing starts once:
+   - **nothing**: the proof is a file, a test result or a command's output; nothing to start.
+   - **app**: the project's app, server or process has to be running, but no page needs
+     clicking (`[~]` lines and `(needs live run)` checks usually land here: deploy, then look).
+   - **browser**: a page has to be clicked through: UI, layout, a journey (`F-…`) walk. The app
+     from the group above stays up.
+   Inside a group, follow the stories file's order; journeys go last; lines with no id after
+   them.
+3. **Each step names its `TODO.md` line word for word**, so the user can find it in My List's
+   To verify lane, then says what to do and what to expect. A line a Run selected run marked
+   (`mark` is `run`) says so: the user checks the run's work, and unchecks the item if it's wrong.
+4. Head the **app** group with how this project starts its app (README, package scripts,
+   Makefile), and the **browser** group with the URL, when you can tell them.
+5. End with the count per group and one line: check each item off in My List's To verify lane
+   as you go; nothing here has been marked.
+
 ## status: where things stand
 
 Run `cc-pm.sh status` and report from it: the count line; each area with its stories' stages;
 journeys; then what needs attention, in this order: checks waiting on the user's click, stories
-stalled, checks naming unknown ids, stories with no id, open `[DECIDE]` items in the spec. Close
-with the three most useful next actions. Keep it to what changed and what needs someone.
+stalled, checks naming unknown ids, stories waiting on an id no story declares (`afterUnknown`),
+stories with no id, open `[DECIDE]` items in the spec. Name the waiting stories and what each
+waits on, and list every parked story with its condition so the user can bring one back. Leave
+dropped stories out unless asked. Close with the three most useful next actions. Keep it to what
+changed and what needs someone.
 
 ## report `[me|stakeholders]`: a written where-we-are
 
@@ -178,3 +229,43 @@ with the three most useful next actions. Keep it to what changed and what needs 
 work: plain language, by milestone, no ids and no file names. Five parts: done since last time,
 in progress, next, risks, decisions needed from them. Write it for a reader who has two minutes.
 State the audience in the line you hand it over with, so the user can correct it.
+
+## close `<milestone>`: a milestone close-out
+
+A look back at one milestone of `spec.md` (`M1`), ending in a verdict. It **changes no stage**:
+it never ticks a check, edits a story or writes a state note. It reads; the user decides; you
+record. The format of the record is in `formats.md` (`spec/product/close-outs.md`).
+
+1. **Find the milestone** in `milestones` from `cc-pm.sh status --json`: its `stories`, `flows`,
+   `unknown` ids and `short` (its counted stories not yet Verified or shipped before the plan).
+   If it isn't there, say the milestone table doesn't list it (see `formats.md`) and stop.
+2. **List its stories and their stages**, one line each, with the state of any that are
+   waiting, parked or dropped, and its journeys with theirs.
+3. **Check the last close-out's action items.** Read the last section of
+   `spec/product/close-outs.md` (if there is one) and look up each action item's `TODO.md` line
+   word for word: open, ticked (and in `toVerify`, so waiting on the user's click), or checked
+   off. An item you can't find was reworded or removed: say so.
+4. **The verdict**, from the facts:
+   - **accepted**: every counted story is Verified (or shipped before the plan), its journeys are
+     Verified, and nothing else is open.
+   - **accepted with open items**: every counted story is Verified, but something is still open:
+     a journey short of Verified, a parked story, an earlier action item still open, an id in
+     `unknown`, a check waiting on the user's click.
+   - **not accepted**: any story in `short`. This is forced. Ask the user with AskUserQuestion
+     (**Not accepted** recommended, or **Accept with open items**) and say which stories are
+     short; only their answer can override it, and an override is recorded as theirs, with the
+     short stories listed as open items.
+5. **Propose, don't apply.** From what the milestone took (stalled stories, checks that had no
+   evidence, scope that moved, things the user had to correct twice):
+   - **action items**: new work for the next milestone, each a `TODO.md` line with no story id;
+   - **lessons** for later sessions, one line each: with `~/.claude/cc-lesson.sh` present,
+     the ones the user picks are filed with it (`cc-lesson.sh "<one line>"`); without it, list
+     them for the project's notes;
+   - **`DECISIONS.md` entries**: a choice made on purpose during the milestone that a later
+     session might take for a bug. Write each as the user would add it (`## <what>`, then
+     `Why:` and `Date:` lines) and leave adding them to the user: never edit `DECISIONS.md`.
+   Ask once with AskUserQuestion (multiple questions in one call, multi-select): which action
+   items to record, which lessons to file.
+6. **Record it.** Append the close-out to `spec/product/close-outs.md`, append the chosen action
+   items to `TODO.md` (open, no id), file the chosen lessons, and commit the plan files. Then
+   show the proposed `DECISIONS.md` entries, ready to paste.

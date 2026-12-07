@@ -307,7 +307,11 @@ checked off in [My List](#my-list), never here. Click a stage to show or hide a 
 Under the areas, **Journeys** lists the end-to-end paths from `spec/product/flows.md`, each with its
 own checks and the stages of the stories it crosses. The line under the header counts stories by
 stage and says what waits on your click and what has drifted (a check naming an id no story
-declares, a story with no id). The stages come from `cc-pm.sh status`, run in the background; the
+declares, a story with no id, a story waiting on an id nobody declares). A story whose line ends
+in `_(after US-012)_` reads **· waiting on US-012** until that story is Verified; one marked
+`_(parked: when …)_` or `_(dropped …: why)_` reads **Parked** or **Dropped**, dimmed, with its
+condition or reason, and leaves the counts ([details](project-plan.md#waiting-parked-and-dropped-stories)).
+The stages come from `cc-pm.sh status`, run in the background; the
 panel never computes one, and a project whose stories carry no ids shows them as before.
 
 A project with a plan also carries a quiet chip on its card, **📐 9/24 ✔**: verified stories out of

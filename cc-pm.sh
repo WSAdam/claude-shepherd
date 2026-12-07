@@ -28,6 +28,14 @@
 # A journey is staged the same way from its own F- lines. A check row's `mark` is you | run | none
 # | gone (My List once held the line and Adam cleared it: nobody can say he verified it).
 # `stalled` = a story in progress whose checks haven't moved in plan.stalledDays (default 7).
+# A story's `state` (2026-12-07) comes from a note in its line, beside its stage, never instead:
+#   active    no state note
+#   waiting   _(after US-012, F-01)_ and one of those isn't Verified or baseline yet (`waitingOn`;
+#             an id nobody declares is in `afterUnknown`, and waits forever until fixed)
+#   parked    _(parked: when <condition>)_   out of the counts and /pm next (`stateNote` = condition)
+#   dropped   _(dropped 2026-12-07: why)_    out of every count, the stalled list and the check counts
+# Also: `milestones` (spec.md's M<n> table rows, for /pm close) and `toVerify` (every ticked line
+# My List doesn't hold as checked off by Adam or cleared, for /pm verify --walk).
 #
 # The /pm skill and the panel's Plan view both read this output, so the rule lives HERE and only
 # here. Read-only: the panel is cc-worklist.json's one writer, and this never writes it or anything
@@ -53,7 +61,9 @@ cc-pm.sh next-id [<PREFIX>] [--root <abs folder>]
 Where this project's plan stands.
   status   every user story's stage -- scoped, planned, in progress, to verify, verified -- from
            the TODO.md lines that lead with its id and from the checks Adam has checked off in
-           Shepherd's My List; then the journeys, and what has drifted. --json for the full record.
+           Shepherd's My List; then the journeys, and what has drifted. A story's _(after US-012)_,
+           _(parked: when ...)_ or _(dropped ...)_ note is read too; parked and dropped stories
+           leave the counts. --json for the full record, milestones and the To verify lane included.
   next-id  the next unused id (US-013). Counts every id in the stories, the flows and TODO.md,
            so a deleted story's id is never handed out again. PREFIX defaults to the stories' own.
 The plan is the main checkout's spec/product/user-stories.md, spec/product/flows.md and TODO.md,
