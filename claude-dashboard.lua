@@ -15205,8 +15205,9 @@ local HTML = [[
   .n-steps { display:flex; gap:4px; margin-bottom:10px; }
   .n-step { flex:1 1 0; min-width:0; font-size:11px; padding:4px 6px; border-radius:6px; border:1px solid var(--border);
             background:var(--surface-2); color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .n-step.done { color:var(--text-2); cursor:pointer; }
-  .n-step.done:hover { border-color:var(--accent); }
+  .n-step.done { color:var(--text-2); }
+  .n-step:not(:disabled) { cursor:pointer; }
+  .n-step:not(:disabled):hover { border-color:var(--accent); color:var(--text-2); }
   .n-step.cur { border-color:var(--accent); color:var(--accent-text); background:var(--accent-bg); }
   .n-step:disabled { cursor:default; }
   .n-np-preview, .n-np-summary { font-size:12px; color:var(--text-2); line-height:1.6; margin-top:6px; overflow-wrap:anywhere; }
@@ -18848,9 +18849,15 @@ local HTML = [[
       newMode = m;
       document.getElementById("n-mode-existing").classList.toggle("active", m === "existing");
       document.getElementById("n-mode-new").classList.toggle("active", m === "new");
+      var pe = document.getElementById("n-path");
       if(m === "new"){
+        // 2026-12-07 (Adam): Where starts at the folder the dialog browses first (~/Programming)
+        if(!String(pe.value || "").trim() && npHome){ pe.value = npHome; npAutoPath = npHome; }
         if(!NP) NP = npFresh(npParentNow());
         if(!NP.owners) send("np-owners");   // ask gh now, while he picks a folder
+      } else if(npAutoPath && pe.value === npAutoPath){
+        pe.value = "";   // Open existing never inherits the wizard's default Where
+        npAutoPath = "";
       }
       npRender();
     }
@@ -18861,7 +18868,7 @@ local HTML = [[
     // np-owners (cc-newproject.sh owners, kept a while) and np-create (cc-newproject.sh create, then
     // the session). This only shows the steps; every value reaches the page as text.
     var NP_STEPS = ["Where", "Name", "GitHub", "Start"];
-    var NP = null, npTimer = null;
+    var NP = null, npTimer = null, npHome = "", npAutoPath = "";
     function npFresh(parent){
       return { step:1, parent:parent || "", name:"", seq:0, check:null, gh:true, owner:"", repo:"",
                repoEdited:false, vis:"private", owners:null, pm:true, creating:false, err:"", createId:"" };
@@ -18894,9 +18901,17 @@ local HTML = [[
       return !!(st && st.gh && st.owners && st.owners.ok);
     }
     // may he go on from this step? { ok, why } -- why only when there is something to say
+    // what a check was asked about: an answer for another folder or name is stale (2026-12-07)
+    function npCheckKey(st){
+      return [String(st.parent || ""), String(st.name || ""), st.repoEdited ? String(st.repo || "") : ""].join("\n");
+    }
+    function npFreshCheck(st){
+      var c = st && st.check;
+      return !!(c && c.seq === st.seq && c.key === npCheckKey(st));
+    }
     function npCanNext(st){
       if(!st || st.creating) return { ok:false };
-      var c = st.check, fresh = !!(c && c.seq === st.seq);
+      var c = st.check, fresh = npFreshCheck(st);
       if(st.step === 1){
         var p = String(st.parent || "").trim();
         if(!p) return { ok:false, why:"Pick the folder the project goes in" };
@@ -18921,6 +18936,19 @@ local HTML = [[
       }
       return { ok:true };
     }
+    // a click on step n of the bar (2026-12-07, Adam: "can we make these clickable"): back to any
+    // earlier step; forward as far as the filled-in steps allow -- the first that still needs him
+    function npJumpTarget(st, n){
+      if(!st) return 1;
+      if(st.creating || !(n >= 1 && n <= 4)) return st.step;
+      if(n <= st.step) return n;
+      var probe = Object.assign({}, st);
+      for(var s = st.step; s < n; s++){
+        probe.step = s;
+        if(!npCanNext(probe).ok) return s;
+      }
+      return n;
+    }
     // what Create project will do, as [label, text] lines
     function npSummary(st, editorLabel){
       var c = st.check || {}, lines = [];
@@ -18943,6 +18971,7 @@ local HTML = [[
     function npCheckNow(){
       if(!NP) return;
       NP.seq++;
+      NP.sentKey = npCheckKey(NP);
       send("np-check", "", JSON.stringify({ seq:NP.seq, parent:NP.parent, name:NP.name, repo:NP.repoEdited ? NP.repo : "" }));
     }
     function npCheckSoon(){
@@ -18952,6 +18981,7 @@ local HTML = [[
     // Lua's answers
     function ccNpCheck(c){
       if(!NP || !c || c.seq !== NP.seq) return;
+      c.key = NP.sentKey;
       NP.check = c;
       if(!NP.repoEdited) NP.repo = c.repo || "";
       npRender();
@@ -18998,7 +19028,24 @@ local HTML = [[
     function npKey(e){ if(e.key === "Enter"){ e.preventDefault(); npNext(); } }
     function npOwnersRetry(){ if(!NP) return; NP.owners = null; NP.gh = true; send("np-owners", "force"); npRender(); }
     function npBack(){ if(!NP || NP.creating || NP.step <= 1) return; NP.step--; NP.err = ""; npRender(); }
-    function npGo(n){ if(!NP || NP.creating || n >= NP.step) return; NP.step = n; NP.err = ""; npRender(); }
+    function npGo(n){
+      if(!NP || NP.creating) return;
+      if(NP.step === 1) NP.parent = npParentNow();
+      var to = npJumpTarget(NP, n);
+      if(to !== NP.step){ NP.err = ""; NP.step = to; npEnter(); }
+      npRender();
+    }
+    // landing on a step: ask Lua for what it needs, unless the answer in hand still holds
+    function npEnter(){
+      if(NP.step === 2){
+        if(!npFreshCheck(NP)) npCheckNow();
+        setTimeout(function(){ var el = document.getElementById("n-name"); if(el) el.focus(); }, 0);
+      }
+      if(NP.step === 3){
+        if(!NP.owners) send("np-owners");
+        if(!npFreshCheck(NP)) npCheckNow();
+      }
+    }
     function npNext(){
       if(!NP) return;
       if(NP.step === 1) NP.parent = npParentNow();
@@ -19006,8 +19053,7 @@ local HTML = [[
       NP.err = "";
       if(NP.step < 4){
         NP.step++;
-        if(NP.step === 2){ npCheckNow(); setTimeout(function(){ var el = document.getElementById("n-name"); if(el) el.focus(); }, 0); }
-        if(NP.step === 3){ if(!NP.owners) send("np-owners"); npCheckNow(); }
+        npEnter();
         npRender();
         return;
       }
@@ -19042,7 +19088,7 @@ local HTML = [[
         b.type = "button";
         b.className = "n-step" + (n === NP.step ? " cur" : (n < NP.step ? " done" : ""));
         b.textContent = n + " · " + label;
-        b.disabled = !(n < NP.step) || NP.creating;
+        b.disabled = n === NP.step || NP.creating;
         b.onclick = function(){ npGo(n); };
         bar.appendChild(b);
       });
@@ -19109,6 +19155,8 @@ local HTML = [[
     function showNew(cfg, recent, browse, presetState){
       cfg = cfg || {};
       NP = null;
+      npHome = (browse && browse.path) || "";
+      npAutoPath = "";
       setMode("existing");
       document.getElementById("n-path").value = "";
       document.getElementById("n-name").value = "";

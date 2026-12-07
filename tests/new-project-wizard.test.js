@@ -32,8 +32,8 @@ function slice(startNeedle, endNeedle) {
   if (j < 0) return null;
   return src.slice(i, j + endNeedle.length);
 }
-const NAMES = ["npFresh", "npView", "npShows", "npOwnerOptions", "npOwnerOf", "npWantsRepo", "npCanNext",
-               "npSummary", "npCreatePayload"];
+const NAMES = ["npFresh", "npView", "npShows", "npOwnerOptions", "npOwnerOf", "npWantsRepo", "npCheckKey", "npFreshCheck",
+               "npCanNext", "npJumpTarget", "npSummary", "npCreatePayload"];
 const parts = [], missing = [];
 NAMES.forEach(function (n) {
   const s = slice("    function " + n + "(", "\n    }\n");
@@ -100,17 +100,19 @@ check("step 1: none at all may not", W.npCanNext(Object.assign({}, st, { parent:
 
 st = Object.assign(W.npFresh("/w"), { step: 2, name: "Alpha App", seq: 3 });
 check("step 2: not before Lua has checked the name", W.npCanNext(st).ok === false);
-st.check = { seq: 2, ok: true, dir: "/w/Alpha App", repo: "Alpha-App" };
+st.check = { seq: 2, key: W.npCheckKey(st), ok: true, dir: "/w/Alpha App", repo: "Alpha-App" };
 check("step 2: not on an answer to an OLDER name (he typed since)", W.npCanNext(st).ok === false);
-st.check = { seq: 3, ok: true, dir: "/w/Alpha App", repo: "Alpha-App" };
+st.check = { seq: 3, key: W.npCheckKey(st), ok: true, dir: "/w/Alpha App", repo: "Alpha-App" };
 check("step 2: a checked, free name may go on", W.npCanNext(st).ok === true);
-st.check = { seq: 3, ok: false, why: "/w/full already has files in it" };
+check("step 2: not when the folder it was checked in has changed since (2026-12-07: the answer names the old folder)",
+  W.npCanNext(Object.assign({}, st, { parent: "/elsewhere" })).ok === false);
+st.check = { seq: 3, key: W.npCheckKey(st), ok: false, why: "/w/full already has files in it" };
 check("step 2: a folder with files may not, and Lua's words are the why", (function () {
   const v = W.npCanNext(st); return v.ok === false && /already has files/.test(v.why); })());
 check("step 2: no name may not", W.npCanNext(Object.assign({}, st, { name: "  " })).ok === false);
 
-st = Object.assign(W.npFresh("/w"), { step: 3, name: "Alpha App", seq: 4, owner: "WSAdam", repo: "Alpha-App",
-  check: { seq: 4, ok: true, dir: "/w/Alpha App", repo: "Alpha-App" } });
+st = Object.assign(W.npFresh("/w"), { step: 3, name: "Alpha App", seq: 4, owner: "WSAdam", repo: "Alpha-App" });
+st.check = { seq: 4, key: W.npCheckKey(st), ok: true, dir: "/w/Alpha App", repo: "Alpha-App" };
 check("step 3: not while gh is still being asked", (function () {
   const v = W.npCanNext(st); return v.ok === false && /Checking/.test(v.why); })());
 st.owners = OWNERS;
@@ -123,10 +125,29 @@ check("step 3: public in an org that allows private only: not, and says so", (fu
   const v = W.npCanNext(Object.assign({}, st, { owner: "private-only", vis: "public" }));
   return v.ok === false && /public/.test(v.why); })());
 check("step 3: a repo name Lua rejects: not, with Lua's words", (function () {
-  const v = W.npCanNext(Object.assign({}, st, { check: { seq: 4, ok: true, repo: "a b", repoWhy: "isn't a name GitHub takes" } }));
+  const v = W.npCanNext(Object.assign({}, st, { check: { seq: 4, key: W.npCheckKey(st), ok: true, repo: "a b", repoWhy: "isn't a name GitHub takes" } }));
   return v.ok === false && /GitHub takes/.test(v.why); })());
 check("step 3: an owner that isn't in the list: not", W.npCanNext(Object.assign({}, st, { owner: "someone-else" })).ok === false);
 check("nothing while it's being made", W.npCanNext(Object.assign({}, st, { step: 4, creating: true })).ok === false);
+
+// ---- clicking a step in the bar (2026-12-07: Adam, "can we make these clickable") ----
+// back to any earlier step; forward as far as the filled-in steps allow, stopping at the first that
+// still needs something from him
+let j = Object.assign(W.npFresh("/Users/me/Programming"), { step: 3, name: "x" });
+eq("an earlier step: straight back to it", W.npJumpTarget(j, 1), 1);
+eq("the step he's on: stays", W.npJumpTarget(j, 3), 3);
+j = W.npFresh("/Users/me/Programming");
+eq("from Where to Start with no name yet: stops at Name", W.npJumpTarget(j, 4), 2);
+eq("from Where with no folder: stays on Where", W.npJumpTarget(Object.assign({}, j, { parent: "" }), 3), 1);
+j = Object.assign(W.npFresh("/w"), { step: 2, name: "Alpha App", seq: 5, owners: OWNERS, owner: "WSAdam" });
+j.check = { seq: 5, key: W.npCheckKey(j), ok: true, dir: "/w/Alpha App", repo: "Alpha-App" };
+j.repo = "Alpha-App";
+eq("a checked name, gh answered: Start is reachable from Name", W.npJumpTarget(j, 4), 4);
+eq("...but not while gh is still being asked: stops at GitHub", W.npJumpTarget(Object.assign({}, j, { owners: null }), 4), 3);
+eq("...nor past a name whose folder has files: stops at Name",
+  W.npJumpTarget(Object.assign({}, j, { check: Object.assign({}, j.check, { ok: false, why: "has files" }) }), 4), 2);
+eq("nothing moves while it's being made", W.npJumpTarget(Object.assign({}, j, { creating: true }), 4), 2);
+eq("a step number outside the bar is no step", W.npJumpTarget(j, 9), 2);
 
 // ---- the summary and what Create sends ----
 st = Object.assign(st, { step: 4, owner: "MonsterReservationsGroup", vis: "private", pm: true });

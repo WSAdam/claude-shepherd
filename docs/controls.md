@@ -201,7 +201,8 @@ without a folder falls back to the same prompts.)
   project gets extra settle time, opens VS Code with `--disable-workspace-trust`, and **pastes** the
   initial task, so the prompt reliably lands.
 - **Start new project** is a four-step wizard ([cc-newproject.sh](../cc-newproject.sh) does the work):
-  1. **Where**: the folder the project goes in (search, Recent or Browse). Its own folder is made inside.
+  1. **Where**: the folder the project goes in (search, Recent or Browse). It starts at the folder the
+     dialog browses first, `~/Programming`, so Next works straight away. Its own folder is made inside.
   2. **Name**: shows the folder and the GitHub repo name it will get as you type, and won't go on
      for a name with unsupported characters or a folder that already has files.
   3. **GitHub**: on by default, under the account `gh` is signed in as. Pick one of your orgs instead
@@ -211,6 +212,9 @@ without a folder falls back to the same prompts.)
   4. **Start**: what Create project will do, the initial task, Open in, Permission mode, and
      **Scope it first with /pm init** (on by default): the session starts on
      [`/pm init`](project-plan.md#pm).
+
+  Click any step in the bar to jump to it: back to any earlier step, or forward as far as the steps
+  you've filled in allow (it stops at the first one that still needs something).
 
   Create project makes the folder with `README.md`, `.gitignore` and `.gitattributes`, commits them on
   `main`, then creates the repo and pushes. A taken repo name, an unreachable GitHub or a folder with

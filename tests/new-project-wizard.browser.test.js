@@ -106,6 +106,12 @@ const OWNERS = { ok: true, user: "WSAdam", orgs: [
   check("the step bar names the four steps  (" + steps.join(" | ") + ")", steps.join("|") === "1 · Where|2 · Name|3 · GitHub|4 · Start");
   check("the folder label says the project's folder is made inside it",
     /made inside this one/.test(await text("#n-path-lbl")));
+  // 2026-12-07, Adam: "can we make it default to /Users/adam/Programming/ as the where?"
+  check("Where starts filled with the folder the dialog browses first  (" + await page.inputValue("#n-path") + ")",
+    (await page.inputValue("#n-path")) === "/Users/me/Programming");
+  // 2026-12-07, Adam: "can we make these clickable"
+  check("every step but the current one can be clicked", await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#n-steps .n-step")).map((b) => b.disabled).join(",") === "true,false,false,false"));
   check("the folder being browsed is enough to go on", !(await nextState()).disabled);
   await page.fill("#n-path", "Programming");
   check("a relative folder can't go on, and says why", (await nextState()).disabled && /absolute/.test(await text("#n-np-msg")));
@@ -122,7 +128,8 @@ const OWNERS = { ok: true, user: "WSAdam", orgs: [
     });
   });
   check("every step pill fits whole inside the bar", pillsFit);
-  await page.click("#n-next");
+  await page.click("#n-steps .n-step:nth-child(3)");
+  check("clicking GitHub before there's a name stops at Name", (await shown("#n-name-grp")) && !(await shown("#n-gh-grp")));
 
   // ---- step 2: name ----
   check("step 2 shows the name, not the folder picker", (await shown("#n-name-grp")) && !(await shown("#n-where")));
@@ -177,6 +184,12 @@ const OWNERS = { ok: true, user: "WSAdam", orgs: [
   check("switching GitHub off hides its fields", !(await shown("#n-gh-fields")));
   await page.click("#n-gh-on");
   check("...and on again shows them", await shown("#n-gh-fields"));
+  await page.click("#n-steps .n-step:nth-child(1)");
+  check("clicking Where goes back to it", (await shown("#n-where")) && !(await shown("#n-gh-grp")));
+  await page.click("#n-steps .n-step:nth-child(4)");
+  check("with every step filled in, clicking Start goes straight there", await shown("#n-np-sum-grp"));
+  check("...keeping the org he picked", (await text("#n-np-summary")).includes("MonsterReservationsGroup/Alpha-App"));
+  await page.click("#n-steps .n-step:nth-child(3)");
   await page.click("#n-next");
 
   // ---- step 4: start ----
@@ -231,8 +244,9 @@ const OWNERS = { ok: true, user: "WSAdam", orgs: [
   await page.click("#n-gh-status button");
   check("Retry asks gh again", (await lastSent("np-owners")).v === "force");
   await page.evaluate((o) => ccNpOwners(o), OWNERS);
-  check("with GitHub back on, Next waits for the repo name's check again", (await nextState()).disabled);
-  await answerCheck();
+  // 2026-12-07 REQUIREMENT CHANGE: a check holds while the folder and name it was asked about
+  // are unchanged, so GitHub coming back on needs no fresh one (it used to re-ask on every entry).
+  check("with GitHub back on and the name already checked, he can go on", !(await nextState()).disabled);
   await page.click("#n-next");
   check("closing while it's made tells Lua", await (async () => {
     await page.click("#n-next");
