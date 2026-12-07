@@ -460,6 +460,15 @@ echo ""
 echo "== lua: the overlap radar's wiring -- one background scan per repo on its own timer (never the tick), cached, reclaimed when hung, stamped on worktree tiles (stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/radar-refresh.test.lua" || fail=1
 echo ""
+echo "== lua: branch diff -- what a worktree did since it branched: the scan's parser (-z lists, renames, binary, uncommitted, new files), the chip, the Changes tab's payload, when to rescan, the Instances row, and the real program on a real repo =="
+lua "$DIR/branch-diff.test.lua" || fail=1
+echo ""
+echo "== lua: the branch diff's wiring -- a background scan per repo on its own timer and after a status write (never the tick), the chip on worktree tiles and Instances rows, the Changes tab's branch view and merge-base diffs, the main checkout's plain view (stubbed hs) =="
+lua "$DIR/branch-diff-panel.test.lua" || fail=1
+echo ""
+echo "== node: the branch diff as the panel draws it -- the card's and the Instances row's chip, the Changes tab's commits and per-file +/- lines, every git word escaped (behavioral, runs the shipped functions) =="
+node "$DIR/branch-diff-view.test.js" || fail=1
+echo ""
 echo "== lua: coverage index -- a batch's issue list, covers and triage (all covered, uncovered, triaged, a bad id, old files) =="
 lua "$DIR/coverage.test.lua" || fail=1
 echo ""

@@ -121,6 +121,7 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `merge.grantWaitsFor` | every category | every category | [Grant grading](merging-and-batches.md#grant-grading-a-risky-merge-waits-for-your-click) |
 | `merge.gates[].redFirstCommand` | none | | [The red-first proof](merging-and-batches.md#the-red-first-proof-do-the-new-tests-fail-without-the-fix) |
 | `radar.enabled` / `refreshSeconds` | `true` / `120` (at least 30) | | [The overlap radar](merging-and-batches.md#the-overlap-radar) |
+| `branchDiff.enabled` / `refreshSeconds` | `true` / `120` (at least 30) | | [What a worktree did since it branched](fleet.md#what-a-worktree-did-since-it-branched) |
 | `merge.mainMovedNotice` | `true` | | [Main moved](merging-and-batches.md#main-moved-sibling-worktrees-hear-about-a-merge) |
 | `merge.mainGreenAfterMerge` | `true` | | [Is main still green?](merging-and-batches.md#is-main-still-green-a-check-after-each-merge) |
 | `schedLock.enabled` / `refreshSeconds` | `true` / `60` (at least 30) | | [Scheduled-tasks lock](troubleshooting.md#a-card-flags-a-scheduled-tasks-lock) |

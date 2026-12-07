@@ -2254,6 +2254,9 @@ function M.instancesPayload(stackKey, members, hidden, worktrees, opts)
         needsYou = it.merge.needsYou, ready = it.merge.ready, queued = it.merge.queued, sent = it.merge.sent } or nil,
       -- 2026-09-29: the overlap radar's line for its worktree (FX.annotateRadar)
       overlap = (type(it.overlap) == "table" and type(it.overlap.line) == "string") and it.overlap.line or nil,
+      -- 2026-12-07: what its worktree did since it branched (M.branchDiffChip, FX.annotateBranchDiff)
+      diff = (type(it.branchDiff) == "table" and type(it.branchDiff.text) == "string")
+        and { text = it.branchDiff.text, title = it.branchDiff.title } or nil,
     }
   end
   for _, it in ipairs(members or {}) do row(it, false) end
@@ -19909,6 +19912,306 @@ function M.resolveDiffTarget(allowed, file)
   if type(allowed) ~= "table" or allowed[file] == nil then return false, nil end
   local orig = allowed[file]
   return true, (orig ~= false and orig ~= "" and orig) or nil
+end
+
+-- ---- Branch diff: what a worktree did since it branched (2026-12-07, mining round 5 #6) ------
+-- The Changes tab showed only uncommitted files, so a unit's committed work was visible only in a
+-- merge review. For a session in a linked worktree, Shepherd now scans everything its branch did
+-- since it left the base -- the main checkout's branch, as the overlap radar reads it: commits
+-- ahead, and every committed, uncommitted and new file with its +/- lines, all measured from the
+-- merge-base -- and shows it in the Changes tab and as a "+N −M · K↑" chip on the card and the
+-- Instances row. The git forms are the merge review's own (M.mergeFactsCmd): `rev-list --count
+-- <base>..<branch>` and `log --format='%h%x09%s' -n 50`, with the diff taken from the merge-base to
+-- the working tree, so uncommitted work counts too. The scan runs per repo in a background task
+-- (FX.refreshBranchDiff), never on the tick. A session in the main checkout keeps the plain view.
+M.BRANCH_DIFF_MAX_FILES = 300   -- files the Changes tab lists (the totals count every file)
+M.BRANCH_DIFF_COUNT_NEW = 100   -- new files whose lines are counted (one git call each), per worktree
+M.BRANCH_DIFF_MAX_COMMITS = 50  -- commits listed, as the merge review lists them
+
+-- The scan, as one /bin/sh program. $1 = the repo's main checkout (its HEAD is the base), $2 = the
+-- most new files listed, $3 = the most whose lines are counted, $4 = the most commits listed, then
+-- the worktrees to scan -- none: every linked worktree but a red-first scratch one. Per worktree:
+-- `@@wt path branch head merge-base`, then (with a merge-base) `@@ahead n`, the commits, three -z
+-- lists ended by a newline -- numstat and name-status from the merge-base to the working tree,
+-- the files with uncommitted changes -- and the new files as "add<TAB>del<TAB>path" ("?" when not
+-- counted). GIT_OPTIONAL_LOCKS=0: a scan must never take the index.lock its unit's rebase needs.
+M.BRANCH_DIFF_SH = [=[
+export GIT_OPTIONAL_LOCKS=0
+cd "$1" 2>/dev/null || exit 3
+bh=$(git rev-parse -q --verify HEAD 2>/dev/null) || exit 4
+printf '@@base\t%s\t%s\n' "$(git symbolic-ref -q --short HEAD 2>/dev/null)" "$bh"
+maxf=$2; maxc=$3; maxl=$4
+shift 4
+if [ "$#" -gt 0 ]; then
+  list=$(printf '%s\n' "$@")
+else
+  list=$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed 1d | grep -v '/redfirst-[^/]*$')
+fi
+printf '%s\n' "$list" | while IFS= read -r w; do
+  [ -n "$w" ] || continue
+  h=$(git -C "$w" rev-parse -q --verify HEAD 2>/dev/null) || continue
+  mb=$(git -C "$w" merge-base "$bh" "$h" 2>/dev/null)
+  printf '@@wt\t%s\t%s\t%s\t%s\n' "$w" "$(git -C "$w" symbolic-ref -q --short HEAD 2>/dev/null)" "$h" "$mb"
+  [ -n "$mb" ] || continue
+  printf '@@ahead\t%s\n' "$(git -C "$w" rev-list --count "$bh..$h" 2>/dev/null)"
+  echo @@commits; git -C "$w" log --no-color --format='%h%x09%s' -n "$maxl" "$bh..$h" 2>/dev/null
+  echo @@numstat
+  git -C "$w" -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --numstat -z -M "$mb" 2>/dev/null | head -c 400000; echo
+  echo @@status
+  git -C "$w" -c core.quotepath=off diff --no-color --no-ext-diff --no-textconv --name-status -z -M "$mb" 2>/dev/null | head -c 400000; echo
+  echo @@dirty
+  git -C "$w" -c core.quotepath=off diff --no-ext-diff --name-only -z HEAD 2>/dev/null | head -c 400000; echo
+  echo @@untracked
+  git -C "$w" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null | head -n "$maxf" | {
+    n=0
+    while IFS= read -r f; do
+      n=$((n+1)); c=""
+      case "$f" in
+        \"*) ;;
+        *) if [ "$n" -le "$maxc" ]; then
+             c=$(git -C "$w" diff --no-index --no-color --no-ext-diff --numstat -- /dev/null "$f" 2>/dev/null | head -n 1 | cut -f1,2)
+           fi ;;
+      esac
+      [ -n "$c" ] || c=$(printf '?\t?')
+      printf '%s\t%s\n' "$c" "$f"
+    done
+  }
+done
+]=]
+
+-- The argv the scan runs as (M.folderScanShellCommand quotes it and sends stdout to a file).
+function M.branchDiffArgv(mainRoot, paths)
+  local argv = { "/bin/sh", "-c", M.BRANCH_DIFF_SH, "cc-branchdiff", tostring(mainRoot),
+                 tostring(M.BRANCH_DIFF_MAX_FILES), tostring(M.BRANCH_DIFF_COUNT_NEW), tostring(M.BRANCH_DIFF_MAX_COMMITS) }
+  for _, p in ipairs(type(paths) == "table" and paths or {}) do argv[#argv + 1] = tostring(p) end
+  return argv
+end
+
+-- One worktree's -z lists and new files -> its file list and totals, in place.
+local function branchDiffFinish(w)
+  local num, order, seen = {}, {}, {}
+  local toks = splitNul(w._numstat or "")
+  local i = 1
+  while i <= #toks do
+    local a, d, p = toks[i]:match("^([%d%-]+)\t([%d%-]+)\t(.*)$")
+    i = i + 1
+    if a then
+      local orig
+      if p == "" then orig, p = toks[i], toks[i + 1]; i = i + 2 end   -- a rename: old, new
+      if p and p ~= "" then
+        num[p] = { add = tonumber(a) or 0, del = tonumber(d) or 0, bin = (a == "-") or nil, orig = orig }
+        if not seen[p] then seen[p] = true; order[#order + 1] = p end
+      end
+    end
+  end
+  local st = {}
+  toks = splitNul(w._status or "")
+  i = 1
+  while i <= #toks do
+    local code = toks[i]; i = i + 1
+    local letter = code:match("^(%u)%d*$")
+    if letter then
+      local orig
+      if letter == "R" or letter == "C" then orig = toks[i]; i = i + 1 end
+      local p = toks[i]; i = i + 1
+      if p and p ~= "" then
+        st[p] = { st = letter, orig = orig }
+        if not seen[p] then seen[p] = true; order[#order + 1] = p end
+      end
+    end
+  end
+  local dirty = {}
+  for _, p in ipairs(splitNul(w._dirty or "")) do if p ~= "" then dirty[p] = true end end
+  w.files, w.add, w.del = {}, 0, 0
+  for _, p in ipairs(order) do
+    local n, s = num[p] or {}, st[p] or {}
+    local f = { path = p, st = s.st or "M", orig = s.orig or n.orig, add = n.add or 0, del = n.del or 0,
+                bin = n.bin, dirty = dirty[p] or nil }
+    w.files[#w.files + 1] = f
+    w.add, w.del = w.add + f.add, w.del + f.del
+  end
+  for _, line in ipairs(w._untracked or {}) do
+    local a, d, p = line:match("^([%d%-%?]+)\t([%d%-%?]+)\t(.+)$")
+    if p then
+      p = p:match('^"(.*)"$') or p
+      local f = { path = p, st = "?", new = true, add = tonumber(a) or 0, del = tonumber(d) or 0,
+                  bin = (a == "-") or nil, uncounted = (a == "?") or nil }
+      w.files[#w.files + 1] = f
+      w.add, w.del = w.add + f.add, w.del + f.del
+    end
+  end
+  if #(w._untracked or {}) >= M.BRANCH_DIFF_MAX_FILES then w.cut = true end
+  w._numstat, w._status, w._dirty, w._untracked = nil, nil, nil, nil
+end
+
+-- The scan's output -> { base = { branch, sha }, worktrees = { w }, byPath = { [path] = w } }, with
+-- w = { path, branch, sha, mb, base, ahead, commits = { { h, s } }, files = { { path, st, orig, add,
+-- del, bin, dirty, new, uncounted } }, add, del, cut }. A worktree with no merge-base (an unrelated
+-- history) has none and no files. Lines are walked with find (the output can end mid-record).
+function M.parseBranchDiff(out)
+  local r = { worktrees = {}, byPath = {} }
+  if type(out) ~= "string" or out == "" then return r end
+  local w, sec
+  local function close()
+    if w then branchDiffFinish(w) end
+  end
+  radarLines(out, function(line)
+    local bb, bs = line:match("^@@base\t([^\t]*)\t(%x*)$")
+    if bb then r.base = { branch = (bb ~= "") and bb or nil, sha = bs }; return end
+    local p, br, sha, mb = line:match("^@@wt\t([^\t]+)\t([^\t]*)\t(%x+)\t(%x*)$")
+    if p then
+      close()
+      p = M.normDir(p)
+      w = { path = p, branch = (br ~= "") and br or nil, sha = sha, mb = (mb ~= "") and mb or nil,
+            base = r.base and r.base.branch or nil, ahead = 0, commits = {}, _untracked = {} }
+      r.worktrees[#r.worktrees + 1] = w
+      r.byPath[p] = w
+      sec = nil
+      return
+    end
+    if not w then return end
+    local n = line:match("^@@ahead\t(%d*)$")
+    if n then w.ahead = tonumber(n) or 0; sec = nil; return end
+    local name = line:match("^@@(%a+)$")
+    if name == "commits" or name == "numstat" or name == "status" or name == "dirty" or name == "untracked" then
+      sec = name; return
+    end
+    if sec == "commits" then
+      local h, s = line:match("^(%x+)\t(.*)$")
+      if h then w.commits[#w.commits + 1] = { h = h, s = s } end
+    elseif sec == "numstat" or sec == "status" or sec == "dirty" then
+      local k = "_" .. sec   -- a -z list: one line, unless a path holds a newline
+      w[k] = w[k] and (w[k] .. "\n" .. line) or line
+    elseif sec == "untracked" and line ~= "" then
+      w._untracked[#w._untracked + 1] = line
+    end
+  end)
+  close()
+  return r
+end
+
+-- A worktree's scan -> its chip { text = "+18 −3 · 2↑", title, add, del, ahead, files }, or nil when
+-- it has done nothing since it branched (or there's no scan).
+function M.branchDiffChip(w)
+  if type(w) ~= "table" then return nil end
+  local files = type(w.files) == "table" and w.files or {}
+  local ahead = math.floor(tonumber(w.ahead) or 0)
+  if #files == 0 and ahead == 0 then return nil end
+  local add, del = math.floor(tonumber(w.add) or 0), math.floor(tonumber(w.del) or 0)
+  local function short(x) return (x >= 10000) and (math.floor(x / 1000) .. "k") or tostring(x) end
+  local function plural(x, one, many) return x .. " " .. ((x == 1) and one or many) end
+  local text
+  if add == 0 and del == 0 and #files > 0 then text = plural(#files, "file", "files")
+  else text = "+" .. short(add) .. " −" .. short(del) end
+  if ahead > 0 then text = text .. " · " .. ahead .. "↑" end
+  local dirty, new = 0, 0
+  for _, f in ipairs(files) do
+    if f.new then new = new + 1 elseif f.dirty then dirty = dirty + 1 end
+  end
+  local title = "Since it left " .. tostring(w.base or "the base")
+    .. ((type(w.mb) == "string") and (" (at " .. w.mb:sub(1, 7) .. ")") or "") .. ": "
+    .. plural(ahead, "commit", "commits") .. ", " .. plural(#files, "file", "files")
+    .. ", +" .. add .. " −" .. del .. " lines"
+  local extra = {}
+  if dirty > 0 then extra[#extra + 1] = dirty .. " with uncommitted changes" end
+  if new > 0 then extra[#extra + 1] = new .. " new" end
+  if #extra > 0 then title = title .. " (" .. table.concat(extra, ", ") .. ")" end
+  return { text = text, title = title .. ". The Changes tab lists them.", add = add, del = del, ahead = ahead, files = #files }
+end
+
+-- A worktree's scan -> the Changes tab's branch view: { branch = { base, head, mb, ahead, commits,
+-- cut }, files = { { path, orig, mark, cls, add, del, bin, tag } }, summary, totals, root }. Marks and
+-- classes are the plain view's (M.parseGitStatus), so the panel draws both with one stylesheet.
+function M.branchDiffChanges(w)
+  if type(w) ~= "table" then return nil end
+  local sum = { modified = 0, added = 0, deleted = 0, renamed = 0, untracked = 0, total = 0 }
+  local all = {}
+  for _, f in ipairs(type(w.files) == "table" and w.files or {}) do all[#all + 1] = f end
+  table.sort(all, function(a, b) return tostring(a.path) < tostring(b.path) end)
+  local files = {}
+  for i, f in ipairs(all) do
+    local mark, cls
+    if f.new then mark, cls = "?", "untracked"; sum.untracked = sum.untracked + 1
+    elseif f.st == "M" then mark, cls = "M", "mod"; sum.modified = sum.modified + 1
+    elseif f.st == "A" then mark, cls = "A", "add"; sum.added = sum.added + 1
+    elseif f.st == "D" then mark, cls = "D", "del"; sum.deleted = sum.deleted + 1
+    elseif f.st == "R" or f.st == "C" then mark, cls = f.st, "ren"; sum.renamed = sum.renamed + 1
+    else mark, cls = tostring(f.st or "?"), "other" end
+    sum.total = sum.total + 1
+    if i <= M.BRANCH_DIFF_MAX_FILES then
+      files[#files + 1] = { path = f.path, orig = f.orig, mark = mark, cls = cls, add = f.add or 0, del = f.del or 0,
+        bin = f.bin or nil, tag = f.new and "new" or (f.dirty and "uncommitted" or nil) }
+    end
+  end
+  return {
+    branch = { base = w.base, head = w.branch, mb = (type(w.mb) == "string") and w.mb:sub(1, 7) or nil,
+               ahead = math.floor(tonumber(w.ahead) or 0), commits = w.commits or {},
+               cut = ((#all > M.BRANCH_DIFF_MAX_FILES) or w.cut) or nil },
+    files = files, summary = sum, totals = { add = w.add or 0, del = w.del or 0 }, root = w.path,
+  }
+end
+
+-- The paths detail-diff may diff for a branch view (M.resolveDiffTarget's set): path -> orig|false.
+function M.branchDiffAllowed(view)
+  local allowed = {}
+  for _, f in ipairs((type(view) == "table" and type(view.files) == "table") and view.files or {}) do
+    if type(f.path) == "string" then allowed[f.path] = f.orig or false end
+  end
+  return allowed
+end
+
+-- Does this session get the branch view? A local session in a LINKED worktree of a stacked repo
+-- (M.applyStackIdentity); the main checkout, a plain folder and a remote session keep the plain one.
+function M.branchDiffEligible(it)
+  return type(it) == "table" and not it.remote and it.isMainWt == false and type(it.repoKey) == "string"
+    and type(it.mainRoot) == "string" and type(it.wtRoot) == "string" and it.wtRoot ~= ""
+end
+
+-- The worktrees to keep scanned, per repo: { [repoKey] = { root = main checkout, items = { { path,
+-- stamp } } } }. stamp = the newest status-file write among the sessions in that worktree, so a
+-- session's change of state can ask for a fresh scan (M.branchDiffDue).
+function M.branchDiffTargets(list)
+  local out, at = {}, {}
+  for _, it in ipairs(type(list) == "table" and list or {}) do
+    if M.branchDiffEligible(it) then
+      local repo = out[it.repoKey]
+      if not repo then repo = { root = M.normDir(it.mainRoot), items = {} }; out[it.repoKey] = repo end
+      local p = M.normDir(it.wtRoot)
+      local stamp = tonumber(it.updated)
+      local key = it.repoKey .. "\n" .. p
+      local e = at[key]
+      if not e then
+        e = { path = p, stamp = stamp }
+        at[key] = e
+        repo.items[#repo.items + 1] = e
+      elseif stamp and (not e.stamp or stamp > e.stamp) then
+        e.stamp = stamp
+      end
+    end
+  end
+  return out
+end
+
+-- Is a worktree's scan due? entry = { cache = { ts, data }, inflight = { ts }, stamp = the status
+-- stamp its last scan started at }; opts = { ttl, retryTtl, minGap, deadline, stamp = the stamp now }.
+-- A scan hung past the deadline is reclaimed; one at a time otherwise. A scan holds for ttl (retryTtl
+-- while it found nothing); a status write asks again once minGap has passed since the last scan, so
+-- a burst of hook writes is one scan.
+function M.branchDiffDue(entry, now, opts)
+  opts = type(opts) == "table" and opts or {}
+  entry = type(entry) == "table" and entry or {}
+  now = tonumber(now) or 0
+  if entry.inflight then
+    if now - (tonumber(entry.inflight.ts) or 0) >= (opts.deadline or 60) then return { act = "start", killStale = true } end
+    return { act = "skip" }
+  end
+  local c = entry.cache
+  if type(c) ~= "table" then return { act = "start" } end
+  local age = now - (tonumber(c.ts) or 0)
+  local ttl = (c.data ~= nil) and (opts.ttl or 120) or (opts.retryTtl or 30)
+  if age >= ttl then return { act = "start" } end
+  if opts.stamp ~= nil and opts.stamp ~= entry.stamp and age >= (opts.minGap or 20) then return { act = "start" } end
+  return { act = "skip" }
 end
 
 -- ---- L5: export session archive ------------------------------------------

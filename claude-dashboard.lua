@@ -11025,6 +11025,215 @@ function FX.annotateRadar(list)
   end
 end
 
+-- ---- Branch diff (2026-12-07, mining round 5 #6) -------------------------------------------
+-- What each linked worktree did since it branched (core.BRANCH_DIFF_SH): its commits, and every
+-- committed, uncommitted and new file with its +/- lines from the merge-base. Per repo, one
+-- background scan (an hs.task, stdout in a scratch file) for the worktrees its sessions work in, on
+-- FX.branchDiffTimer: when a worktree's last scan is older than branchDiff.refreshSeconds, or one of
+-- its sessions wrote its status file since (core.branchDiffDue) -- and at once for the worktree whose
+-- Changes tab opens. The tick only reads the cache (FX.annotateBranchDiff). State on FX: the main
+-- chunk is at Lua's 200-local cap.
+--   byWt:     worktree path -> { cache = { ts, data = scan | false }, inflight = { task, ts }, stamp, chip }
+--   waiters:  worktree path -> { [tile key] = true }: Changes tabs waiting for its next scan
+--   diffMode: tile key -> { root, mb }: that tab's diffs are taken from the merge-base
+FX._bdiff = { byWt = {}, waiters = {}, diffMode = {} }
+
+function FX.branchDiffOn(cfg)
+  return core.config(cfg or loadConfig(), "branchDiff.enabled", true) ~= false
+end
+
+function FX.refreshBranchDiff(list)
+  local cfg = loadConfig()
+  if not FX.branchDiffOn(cfg) then
+    for _, e in pairs(FX._bdiff.byWt) do
+      if e.inflight and e.inflight.task then pcall(function() e.inflight.task:terminate() end) end
+    end
+    FX._bdiff.byWt, FX._bdiff.waiters = {}, {}
+    return
+  end
+  local ttl = math.max(30, tonumber(core.config(cfg, "branchDiff.refreshSeconds", 120)) or 120)
+  local now = FX.now()
+  local live = {}
+  for _, repo in pairs(core.branchDiffTargets(list or lastRenderList or {})) do
+    local due = {}
+    for _, item in ipairs(repo.items) do
+      live[item.path] = true
+      local e = FX._bdiff.byWt[item.path] or {}
+      FX._bdiff.byWt[item.path] = e
+      local plan = core.branchDiffDue(e, now, { ttl = ttl, retryTtl = 30, minGap = 20, deadline = 60, stamp = item.stamp })
+      if plan.act == "start" then
+        if plan.killStale and e.inflight and e.inflight.task then
+          pcall(function() e.inflight.task:terminate() end)   -- a hung scan: reclaim the slot
+          print("⚠️ [cc-dashboard] branch diff: the last scan of " .. item.path .. " hung past 60s; starting over")
+        end
+        e.inflight = nil
+        due[#due + 1] = item
+      end
+    end
+    if #due > 0 then FX.branchDiffScan(repo.root, due, now) end
+  end
+  -- a worktree no session works in any more is forgotten (its scan's late exit is then dropped)
+  for p in pairs(FX._bdiff.byWt) do
+    if not live[p] and not FX._bdiff.waiters[p] then FX._bdiff.byWt[p] = nil end
+  end
+end
+
+-- One background scan of `items` ({ path, stamp }) from the repo's main checkout `root`.
+function FX.branchDiffScan(root, items, now)
+  local paths = {}
+  for i, item in ipairs(items) do paths[i] = item.path end
+  local outFile = FX.scratchFile("bdiff")
+  local cmd = core.folderScanShellCommand(core.branchDiffArgv(root, paths), outFile)
+  local started = hs.timer.secondsSinceEpoch()
+  print("🔍 [cc-dashboard] branch diff: scanning " .. #paths .. " worktree(s) of " .. tostring(root))
+  local ok = pcall(function()
+    local t   -- forward-declared: the callback's ownership check needs THIS task as an upvalue
+    t = hs.task.new("/bin/sh", function(code)
+      local out = FX.readFile(outFile) or ""
+      pcall(os.remove, outFile)
+      local ms = math.floor((hs.timer.secondsSinceEpoch() - started) * 1000)
+      local scan = (code == 0) and core.parseBranchDiff(out) or nil
+      local owned = {}   -- the worktrees this scan still answers for (a reclaimed one's late exit has none)
+      for _, p in ipairs(paths) do
+        local e = FX._bdiff.byWt[p]
+        if e and core.prCallbackOwns(e.inflight, t) then
+          e.inflight = nil
+          if scan then
+            local w = scan.byPath[p] or false   -- false: no such worktree, or no commit yet
+            e.cache = { ts = FX.now(), data = w }
+            e.chip = w and core.branchDiffChip(w) or nil
+          else
+            e.cache = { ts = FX.now(), data = e.cache and e.cache.data }   -- keep the last good one
+          end
+          owned[#owned + 1] = p
+        end
+      end
+      if scan then
+        print("✅ [cc-dashboard] branch diff: " .. #owned .. " worktree(s) of " .. tostring(root) .. " in " .. ms .. "ms")
+        pcall(FX.pushInstances)
+      else
+        print("❌ [cc-dashboard] branch diff: the scan of " .. tostring(root) .. " exited " .. tostring(code)
+          .. " after " .. ms .. "ms; keeping the last one")
+      end
+      -- a waiting Changes tab is answered either way: the fresh scan, the last good one, or the plain view
+      for _, p in ipairs(owned) do FX.branchDiffAnswer(p) end
+    end, { "-c", cmd })
+    if not t then error("task create failed") end
+    for _, item in ipairs(items) do
+      local e = FX._bdiff.byWt[item.path] or {}
+      FX._bdiff.byWt[item.path] = e
+      e.inflight, e.stamp = { task = t, ts = now }, item.stamp
+    end
+    t:start()
+  end)
+  if not ok then
+    for _, p in ipairs(paths) do
+      local e = FX._bdiff.byWt[p]
+      if e then e.inflight = nil; e.cache = { ts = now, data = e.cache and e.cache.data } end
+    end
+    pcall(os.remove, outFile)
+    print("❌ [cc-dashboard] branch diff: couldn't start the scan of " .. tostring(root))
+    for _, p in ipairs(paths) do FX.branchDiffAnswer(p) end   -- a waiting tab gets what there is
+  end
+end
+
+-- Tick: stamp it.branchDiff = { text, title } (core.branchDiffChip) on each linked-worktree tile.
+-- Reads the cache only -- the scan never runs here, nor a config read (branchDiff.enabled = false
+-- empties the cache at the refresher's next pass).
+function FX.annotateBranchDiff(list)
+  for _, it in ipairs(list or {}) do
+    it.branchDiff = nil
+    if core.branchDiffEligible(it) then
+      local e = FX._bdiff.byWt[core.normDir(it.wtRoot)]
+      if e and e.chip then it.branchDiff = { text = e.chip.text, title = e.chip.title } end
+    end
+  end
+end
+
+-- The Changes tab's branch view for one tile, from a worktree's scan: the file set detail-diff may
+-- diff (gitChangeFiles, as the plain view keeps it) and the merge-base it diffs from.
+function FX.branchDiffReply(key, w)
+  local view = core.branchDiffChanges(w)
+  if not view then return end
+  gitChangeFiles[key] = core.branchDiffAllowed(view)
+  FX._bdiff.diffMode[key] = { root = w.path, mb = w.mb }
+  pcall(function() wv:evaluateJavaScript("window.ccDetailChanges("
+    .. jsString(key) .. ", " .. hs.json.encode(view) .. ")") end)
+end
+
+-- A worktree's scan landed: answer the Changes tabs that asked for it, once each. A worktree the
+-- scan couldn't read (no commit yet, gone) gets the plain view instead.
+function FX.branchDiffAnswer(path)
+  local keys = FX._bdiff.waiters[path]
+  if not keys then return end
+  FX._bdiff.waiters[path] = nil
+  local e = FX._bdiff.byWt[path]
+  local w = e and e.cache and e.cache.data
+  for key in pairs(keys) do
+    local it = byKey[key]
+    if it then
+      if w and w.mb then FX.branchDiffReply(key, w) else FX.changesPlain(key, it) end
+    end
+  end
+end
+
+-- The Changes tab opened (or ↻ Refresh) on a linked-worktree session: paint the cached scan at
+-- once, and scan that worktree again in the background unless a scan of it is already running;
+-- FX.branchDiffAnswer paints the fresh one.
+function FX.branchDiffShow(key, it)
+  local path = core.normDir(it.wtRoot)
+  local e = FX._bdiff.byWt[path] or {}
+  FX._bdiff.byWt[path] = e
+  FX._bdiff.waiters[path] = FX._bdiff.waiters[path] or {}
+  FX._bdiff.waiters[path][key] = true
+  local w = e.cache and e.cache.data
+  if w and w.mb then FX.branchDiffReply(key, w) end
+  if not e.inflight then
+    FX.branchDiffScan(core.normDir(it.mainRoot), { { path = path, stamp = tonumber(it.updated) } }, FX.now())
+  end
+end
+
+-- The plain Changes view (a session on the base itself, or anywhere the branch view doesn't apply):
+-- the working tree's status. Resolves the repo root (cached) and reads `git status --porcelain=v1
+-- -z`; pure core.parseGitStatus normalizes it. Selection/tab-triggered, never on the tick.
+function FX.changesPlain(key, it)
+  local function reply(tbl)
+    pcall(function() wv:evaluateJavaScript("window.ccDetailChanges("
+      .. jsString(key) .. ", " .. hs.json.encode(tbl) .. ")") end)
+  end
+  FX._bdiff.diffMode[key] = nil
+  local root = it.cwd and FX.gitRoot(it.cwd) or nil
+  if not root then reply({ noRepo = true }); return end
+  local parsed = core.parseGitStatus(FX.gitStatus(root) or "")
+  -- Cache the authoritative file set so detail-diff only ever diffs a path that
+  -- actually appears in this session's status (path -> orig|false).
+  local allowed = {}
+  for _, f in ipairs(parsed.files) do allowed[f.path] = f.orig or false end
+  gitChangeFiles[key] = allowed
+  reply({ files = parsed.files, summary = parsed.summary, root = root })
+end
+
+-- One file's diff in a branch view: from the merge-base `mb` to the working tree, so committed and
+-- uncommitted work show together (a new file falls back to an all-additions diff). `mb` is the
+-- scan's own merge-base (hex only); `file` / `orig` come from the file set detail-diff checked.
+-- Capped like FX.gitDiff. Synchronous, like FX.gitDiff: one file, on a click, never on the tick.
+function FX.gitDiffSince(root, file, orig, mb)
+  if not root or root == "" or not file or file == "" or type(mb) ~= "string" or not mb:match("^%x+$") then return nil end
+  local out = nil
+  pcall(function()
+    local q = "'" .. tostring(root):gsub("'", "'\\''") .. "'"
+    local f = "'" .. tostring(file):gsub("'", "'\\''") .. "'"
+    local o = (orig and orig ~= "") and (" '" .. tostring(orig):gsub("'", "'\\''") .. "'") or ""
+    out = hs.execute(core.GIT .. " -C " .. q .. " -c core.quotepath=false diff " .. mb .. " -M --no-color --no-ext-diff --"
+                     .. o .. " " .. f .. " 2>/dev/null | head -c 200000")
+    if not out or out == "" then   -- a new file: not in the merge-base or the index
+      out = hs.execute(core.GIT .. " -C " .. q .. " -c core.quotepath=false diff --no-color --no-ext-diff --no-index -- /dev/null " .. f
+                       .. " 2>/dev/null | head -c 200000")
+    end
+  end)
+  return out
+end
+
 -- ---- Main moved (2026-10-03, mining round 2 unit E2) --------------------------------------
 -- At the verified-merge edge (FX.mergeAutoClose) the merge is queued with its files (the verify's
 -- @@files). FX.stepMainMoved waits for the repo's radar scan (the siblings' files), then leaves each
@@ -13220,15 +13429,10 @@ local function handleBridgeMsg(msg)
     end
     if not it then reply({ noRepo = true }); return end
     if it.remote then reply({ remote = true }); return end
-    local root = it.cwd and FX.gitRoot(it.cwd) or nil
-    if not root then reply({ noRepo = true }); return end
-    local parsed = core.parseGitStatus(FX.gitStatus(root) or "")
-    -- Cache the authoritative file set so detail-diff only ever diffs a path that
-    -- actually appears in this session's status (path -> orig|false).
-    local allowed = {}
-    for _, f in ipairs(parsed.files) do allowed[f.path] = f.orig or false end
-    gitChangeFiles[key] = allowed
-    reply({ files = parsed.files, summary = parsed.summary, root = root })
+    -- 2026-12-07: a session in a linked worktree sees everything its branch did since it left the
+    -- base (FX.branchDiffShow, a background scan); the main checkout keeps the plain view
+    if core.branchDiffEligible(it) and FX.branchDiffOn() then FX.branchDiffShow(key, it); return end
+    FX.changesPlain(key, it)
     return
   end
   if a == "detail-stories" then
@@ -13381,6 +13585,9 @@ local function handleBridgeMsg(msg)
     -- status set is refused) AND returns the rename orig in one clean call.
     local okPath, orig = core.resolveDiffTarget(gitChangeFiles[key], file)
     if not it or it.remote or file == "" or not okPath then reply(""); return end
+    -- 2026-12-07: a branch view's file is diffed from the merge-base its scan found
+    local mode = FX._bdiff.diffMode[key]
+    if mode then reply(FX.gitDiffSince(mode.root, file, orig, mode.mb) or ""); return end
     local root = it.cwd and FX.gitRoot(it.cwd) or nil
     if not root then reply(""); return end
     reply(FX.gitDiff(root, file, orig) or "")
@@ -14603,6 +14810,10 @@ local HTML = [[
   .lease-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px;
     border-radius:8px; border:1px solid var(--border); color:var(--accent-text);
     font-variant-numeric:tabular-nums; white-space:nowrap; vertical-align:middle; }
+  /* 2026-12-07: what the worktree did since it branched -- +N −M · K↑ (FX.annotateBranchDiff) */
+  .bdiff-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px;
+    border-radius:8px; border:1px solid var(--border); color:var(--text-3); cursor:help;
+    font-variant-numeric:tabular-nums; white-space:nowrap; vertical-align:middle; }
   /* 2026-09-29: a bad scheduled-tasks lock on the card -- a warning, with the fix in its tooltip */
   .slock-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px;
     border-radius:8px; border:1px solid var(--warn); color:var(--warn); cursor:help;
@@ -15100,6 +15311,16 @@ local HTML = [[
   #d-changes .ch-diff pre { white-space:pre-wrap; font-family:ui-monospace,Menlo,monospace; font-size:11px; line-height:1.45; margin:0;
     background:var(--surface-2); border:1px solid var(--border-weak); border-radius:6px; padding:6px 8px; max-height:340px; overflow:auto; }
   #d-changes .ch-diff .da { color:var(--ok); } #d-changes .ch-diff .dd { color:var(--danger); } #d-changes .ch-diff .dh { color:#5a9fd6; }
+  /* 2026-12-07: a linked worktree's branch view -- its commits, then each file's +/- lines */
+  #d-changes .ch-add { color:var(--ok); font-variant-numeric:tabular-nums; }
+  #d-changes .ch-del { color:var(--danger); font-variant-numeric:tabular-nums; }
+  #d-changes .ch-counts { margin-left:auto; flex:0 0 auto; white-space:nowrap; font-family:ui-monospace,Menlo,monospace; font-size:10px; }
+  #d-changes .ch-bin { color:var(--dim); }
+  #d-changes .ch-tag { font-size:10px; color:var(--warn); border:1px solid var(--border); border-radius:6px; padding:0 4px; margin-left:4px; }
+  #d-changes .ch-commits { margin:0 0 6px; padding:4px 0 6px; border-bottom:1px solid var(--border-weak); max-height:120px; overflow:auto; }
+  #d-changes .ch-commit { color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:1px 0; }
+  #d-changes .ch-h { color:#5a9fd6; font-family:ui-monospace,Menlo,monospace; }
+  #d-changes .ch-more { color:var(--dim); }
   /* User Stories tab */
   #d-stories .us-head { display:flex; align-items:center; gap:8px; margin:2px 0 8px; }
   #d-stories .us-path { color:var(--muted); font-size:11px; flex:1; word-break:break-all; }
@@ -15624,6 +15845,7 @@ local HTML = [[
 .in-folder{ font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .in-br{ font-size:10px; color:var(--text-3); border:1px solid var(--border); border-radius:6px; padding:0 5px; white-space:nowrap; max-width:11em; overflow:hidden; text-overflow:ellipsis; }
 .in-tag{ font-size:10px; color:var(--dim); white-space:nowrap; }
+.in-diff{ font-size:10px; color:var(--text-3); white-space:nowrap; font-variant-numeric:tabular-nums; cursor:help; }
 .in-sub{ font-size:11px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .in-acts{ display:flex; gap:4px; flex:0 0 auto; }
 .in-btn{ font-family:inherit; font-size:11px; padding:2px 8px; border-radius:6px; border:1px solid var(--border); background:var(--surface-2); color:var(--text-2); cursor:pointer; }
@@ -19772,6 +19994,44 @@ local HTML = [[
       }).join("\n");
       return '<pre>' + out + '</pre>';
     }
+    // 2026-12-07 (mining round 5 #6): a linked worktree's Changes tab -- everything its branch did
+    // since it left the base (core.branchDiffChanges): its commits, then every committed, uncommitted
+    // and new file with its +/- lines, each opening its diff from the merge-base. Branch names,
+    // subjects and paths are git's words: all through esc(); counts are forced to integers.
+    function branchChangesHtml(d, open, diffs){
+      var b = d.branch || {}, t = d.totals || {};
+      var files = Array.isArray(d.files) ? d.files : [];
+      var commits = Array.isArray(b.commits) ? b.commits : [];
+      var ahead = b.ahead|0, base = b.base || "the base";
+      var total = (d.summary && (d.summary.total|0)) || files.length;
+      var html = '<div class="ch-head"><span class="ch-sum">'
+        + esc("Since " + base + (b.mb ? " (forked at " + b.mb + ")" : "") + " · " + ahead + (ahead === 1 ? " commit" : " commits")
+              + " · " + changeSummary(d.summary, total))
+        + ' <span class="ch-add">+' + (t.add|0) + '</span> <span class="ch-del">−' + (t.del|0) + '</span></span>'
+        + '<button class="ch-refresh" onclick="refreshChanges()" title="Scan this worktree again">↻ Refresh</button></div>';
+      if(commits.length){
+        html += '<div class="ch-commits">' + commits.map(function(c){
+          return '<div class="ch-commit"><span class="ch-h">' + esc(c.h) + '</span> ' + esc(c.s) + '</div>';
+        }).join("") + (ahead > commits.length ? '<div class="ch-commit ch-more">… and ' + (ahead - commits.length) + ' more</div>' : '') + '</div>';
+      } else {
+        html += '<div class="tl-empty">No commits yet' + (files.length ? ': the files below are uncommitted or new.' : '.') + '</div>';
+      }
+      if(!files.length){ return html + '<div class="tl-empty">' + esc("Nothing changed since " + base + ".") + '</div>'; }
+      html += files.map(function(f, idx){
+        var orig = f.orig ? ' <span class="ch-orig">← ' + esc(f.orig) + '</span>' : '';
+        var tag = f.tag ? ' <span class="ch-tag">' + esc(f.tag) + '</span>' : '';
+        var counts = f.bin ? '<span class="ch-bin">bin</span>'
+          : '<span class="ch-add">+' + (f.add|0) + '</span> <span class="ch-del">−' + (f.del|0) + '</span>';
+        // idx is a controlled integer (not user data) -> safe inline handler.
+        var row = '<div class="ch-row" onclick="toggleChangeFile(' + idx + ')" title="Show / hide this file\'s diff since the fork">'
+          + '<span class="ch-mark ' + esc(f.cls || "other") + '">' + esc(f.mark || "?") + '</span>'
+          + '<span class="ch-path">' + esc(f.path) + orig + tag + '</span>'
+          + '<span class="ch-counts">' + counts + '</span></div>';
+        return row + (open[f.path] ? ('<div class="ch-diff">' + colorDiff(diffs[f.path]) + '</div>') : '');
+      }).join("");
+      if(b.cut){ html += '<div class="tl-empty">Showing only the first ' + files.length + ' of ' + total + ' files.</div>'; }
+      return html;
+    }
     function renderDetailChanges(){
       var box = document.getElementById("d-changes"); if(!box) return;
       if(CHANGES.key !== selectedKey){ box.innerHTML = ""; return; }   // stale guard
@@ -19779,6 +20039,7 @@ local HTML = [[
       if(d === null){ box.innerHTML = '<div class="tl-empty">Loading changes…</div>'; return; }
       if(d.remote){ box.innerHTML = '<div class="tl-empty">Changes aren\'t available for remote sessions.</div>'; return; }
       if(d.noRepo){ box.innerHTML = '<div class="tl-empty">This session\'s folder isn\'t a git repository.</div>'; return; }
+      if(d.branch){ box.innerHTML = branchChangesHtml(d, CH_OPEN, CH_DIFFS); return; }
       var files = d.files || [];
       var html = '<div class="ch-head"><span class="ch-sum">' + esc(changeSummary(d.summary, files.length))
         + '</span><button class="ch-refresh" onclick="refreshChanges()" title="Re-read git status">↻ Refresh</button></div>';
@@ -21049,6 +21310,7 @@ local HTML = [[
              +   '<div class="in-main">'
              +     '<div class="in-name"><span class="in-folder">' + esc(im.folder || im.key) + '</span>'
              +       (im.branch ? '<span class="in-br">⎇ ' + esc(im.branch) + '</span>' : '')
+             +       branchDiffChipHtml(im.diff, "in-diff")   // 2026-12-07: +N −M · K↑ since it branched
              +       (im.isMainWt ? '<span class="in-tag">main</span>' : '')
              +       (im.lead ? '<span class="in-tag">· on the card</span>' : '')
              +     '</div>'
@@ -23083,6 +23345,7 @@ local HTML = [[
     function badgesHtml(it){
       var b = riskBadge(it) + prBadgeHtml(it) + bgBadge(it) + notesBadge(it);
       b += leaseBadge(it);     // 2026-09-29: worktree leases (the worktree's own port)
+      b += diffBadge(it);      // 2026-12-07: what its worktree did since it branched (+N −M · K↑)
       b += ticketBadge(it);    // 2026-09-29: cross-repo tickets no session here can take
       b += coachBadge(it);     // 2026-09-29: the coach's CLAUDE.md suggestions for this repo
       b += schedLockBadge(it); // 2026-09-29: a dead, committed or foreign scheduled-tasks lock
@@ -23090,6 +23353,16 @@ local HTML = [[
       b += planBadge(it);      // 2026-12-05: the project's plan -- verified/total stories, and what has drifted
       b += rcOffBadge(it);     // 2026-10-22: the session is out of Remote Control
       return b ? '<span class="badges">'+b+'</span>' : "";
+    }
+    // 2026-12-07 (mining round 5 #6): what a linked worktree did since it branched -- "+N −M · K↑"
+    // (core.branchDiffChip, stamped by FX.annotateBranchDiff as it.branchDiff; im.diff on an Instances
+    // row). The text and tooltip are built from git's counts and branch name: both through esc().
+    function branchDiffChipHtml(d, cls){
+      if(!d || typeof d !== "object" || !d.text) return "";
+      return '<span class="' + esc(cls) + '" title="' + esc(d.title || "") + '">' + esc(d.text) + '</span>';
+    }
+    function diffBadge(it){
+      return branchDiffChipHtml(it && it.branchDiff, "bdiff-b");
     }
     // 2026-10-22: out of Remote Control (it.rcOff, FX.stepRemoteControl / core.rcChip): Claude Code's own
     // session file has no bridgeSessionId. Fixed text only. Shepherd types /remote-control itself into a
@@ -24653,6 +24926,7 @@ function FX._refreshBody()
   core.reapUnbacked(summaryState.fired, newPrev)     -- L5
   core.reapUnbacked(summaryState.pending, newPrev)   -- L5
   core.reapUnbacked(gitChangeFiles, newPrev)         -- L5 Changes cache
+  core.reapUnbacked(FX._bdiff.diffMode, newPrev)     -- 2026-12-07: a branch view's merge-base, per tile
   -- R1-23: autoContinueState.since is tile-key keyed (cleared only when a STILL-PRESENT
   -- tile leaves the error state); an errored tile that's pruned/closed before recovering
   -- leaks its entry forever -- reap it like the siblings above.
@@ -24784,6 +25058,12 @@ function FX._refreshBody()
   do
     local okr, errr = pcall(FX.annotateRadar, list)
     if not okr then print("[cc-dashboard] ❌ overlap radar stamp failed: " .. tostring(errr)) end
+  end
+  -- 2026-12-07: what each worktree did since it branched (the +N −M chip) -- a read of the cached
+  -- scan, never a scan (FX.branchDiffTimer runs those)
+  do
+    local okb, errb = pcall(FX.annotateBranchDiff, list)
+    if not okb then print("[cc-dashboard] ❌ branch diff stamp failed: " .. tostring(errb)) end
   end
   -- 2026-09-29: a card's bad scheduled-tasks lock -- after the stacks (it reads stackKey/stackName);
   -- a read of the last probe, never a probe (FX.schedLockTimer runs those)
@@ -25148,6 +25428,9 @@ M.commitsTimer = hs.timer.doEvery(60, function() pcall(FX.refreshCommits); pcall
 -- Overlap radar (2026-09-29): each repo's scan is redone once it is radar.refreshSeconds old
 -- (FX.refreshRadar decides per repo); never on the tick.
 FX.radarTimer = hs.timer.doEvery(30, function() pcall(FX.refreshRadar) end)
+-- 2026-12-07: what each worktree did since it branched -- a background scan once a worktree's last is
+-- branchDiff.refreshSeconds old, or its session wrote its status file (FX.refreshBranchDiff decides); never the tick.
+FX.branchDiffTimer = hs.timer.doEvery(15, function() pcall(FX.refreshBranchDiff) end)
 -- Scheduled-tasks locks (2026-09-29): one background probe once the last is schedLock.refreshSeconds
 -- old (FX.refreshSchedLocks decides); never on the tick.
 FX.schedLockTimer = hs.timer.doEvery(30, function() pcall(FX.refreshSchedLocks) end)
@@ -25363,6 +25646,7 @@ after(2.5, function() pcall(FX.pruneScratch) end)          -- sweep scan/search 
 after(3, function() pcall(FX.pruneNotes, FX.now()) end)     -- handoff notes older than 14 days
 after(3.0, function() pcall(FX.refreshCommits) end)        -- first commit count (after the scratch sweep)
 after(4.0, function() pcall(FX.refreshRadar) end)          -- first overlap radar scan (after the first tick)
+after(5.0, function() pcall(FX.refreshBranchDiff) end)     -- 2026-12-07: first branch-diff scan (after the first tick)
 after(4.5, function() pcall(FX.sweepLeases) end)           -- first worktree lease sweep (2026-09-29)
 
 -- Launch-on-startup defaults ON the first time Shepherd runs (so it comes back after

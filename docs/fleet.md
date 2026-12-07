@@ -204,6 +204,35 @@ file. So each worktree Shepherd starts a session for gets its own **port** and *
   writes it; `uninstall.sh --purge` removes it. `lease.enabled: false` stops new leases, and the
   cards and SessionStart stop showing the ones that exist.
 
+### What a worktree did since it branched
+
+You can see a unit's work before it asks to merge. A session working in a linked worktree gets:
+
+- **A chip** on its card's badge row and on its Instances row: **+120 −30 · 3↑**. That's the lines
+  added and removed since the branch left its base, then the commits ahead. Committed,
+  uncommitted and new files all count. A change with no line counts (binary files, a pure rename)
+  reads **2 files** instead. The tooltip names the base and the fork point, and says how many files
+  are uncommitted and how many are new. A worktree that hasn't changed anything shows no chip.
+- **The Changes tab** lists the same work. At the top: the base, the fork point (the merge-base),
+  the commit count and the line totals. Under that, the commits, newest first, up to 50. Then every
+  changed file with its mark (M, A, D, R, or ? for a new file), its +/- lines, and a tag when it's
+  **uncommitted** or **new**. Click a file to open its diff from the fork point. Committed and
+  uncommitted edits to that file show together, renames follow their old path, and a new file
+  shows as all additions. The list stops at 300 files and says so, but the totals count every
+  file.
+- **The base** is the branch the main checkout is on, as for the overlap radar. A session in the
+  main checkout, or in a folder that isn't a stacked repo, keeps the plain uncommitted list.
+
+Shepherd scans in the background, one scan per repo covering the worktrees its sessions work in. It
+checks every 15 seconds and scans a worktree again once its last scan is `branchDiff.refreshSeconds`
+old (default 120, at least 30), or when a session in it has changed state since (at most once per 20
+seconds, so a burst of activity is one scan). It also scans as soon as you open the worktree's
+Changes tab or press **↻ Refresh**. Opening the tab shows the last scan straight away, then the new one when it
+lands. The tick only reads the last result. Only read-only git runs, with optional locks off, so a
+scan never holds the lock a unit's own rebase needs. Shepherd counts the lines of up to 100 new
+files per worktree; past that, a new file is listed without counts. `branchDiff.enabled: false`
+turns the chips off and puts every Changes tab back to the plain list.
+
 ## The detail panel
 
 **Single-click** a tile to select it and open the detail panel. Its buttons are described in
@@ -226,7 +255,10 @@ file. So each worktree Shepherd starts a session for gets its own **port** and *
 - **Usage**: this session's token breakdown.
 - **Changes**: the session folder's working tree: changed files with A/M/D/R/?? marks; click a file
   to expand its colorized, rename-aware diff. Read-only, local sessions only, with **↻ Refresh**.
-  Only read-only git runs against the repo (`rev-parse`, `status`, `diff`).
+  Only read-only git runs against the repo (`rev-parse`, `status`, `diff`). A session in a linked
+  worktree sees everything its branch did since it left the base instead: its commits, and every
+  committed, uncommitted and new file with its +/- lines ([What a worktree did since it
+  branched](#what-a-worktree-did-since-it-branched)).
 - **Plan**: the project's user stories, each with its stage and checks; shown only when the
   project has `spec/product/user-stories.md` (below).
 - **Compare**: a weekly leaderboard of you against up to 5 GitHub users (below). The same board on
