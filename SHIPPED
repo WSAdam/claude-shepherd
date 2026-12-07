@@ -15,6 +15,7 @@ cc-fleet.sh           claude
 cc-lesson.sh          claude
 cc-run.sh             claude
 cc-pm.sh              claude
+cc-newproject.sh      claude
 cc-ticket.sh          claude
 cc-ask.sh             claude hook
 cc-native.sh          claude hook

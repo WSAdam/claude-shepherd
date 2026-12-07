@@ -14445,6 +14445,169 @@ function M.newProjectPath(parent, name)
   return M.pathJoin(parent, safe)
 end
 
+-- ---- Start new project: the wizard's rules (2026-12-07) ----------------------------------------
+-- Adam asked for Start new project to be a small wizard -- where the folder goes, its name, and a
+-- GitHub repo under his account by default or one of his orgs -- instead of a parent field and a
+-- name field. cc-newproject.sh does the work (it checks the repo name is free before it makes
+-- anything); these are the rules the panel checks as he types, the command it builds and how it
+-- reads the script's answers. Pure.
+
+-- GitHub's own name rules: an owner is letters, digits and single hyphens, 39 at most, never
+-- leading with a hyphen; a repo name is letters, digits, '.', '-' and '_', 100 at most, never just
+-- dots. cc-newproject.sh checks the same -- KEEP IN SYNC.
+function M.githubOwnerOk(s)
+  return type(s) == "string" and #s <= 39 and s:match("^[%w][%w%-]*$") ~= nil
+end
+function M.githubRepoOk(s)
+  return type(s) == "string" and #s >= 1 and #s <= 100 and s:match("^[%w%._%-]+$") ~= nil
+    and s:match("^%.+$") == nil
+end
+
+-- The repo name a project name becomes: spaces to hyphens, everything GitHub won't take dropped,
+-- hyphen runs collapsed, no hyphen at the ends, 100 characters at most. "" when nothing is left.
+function M.repoSlug(name)
+  if type(name) ~= "string" then return "" end
+  local s = name:gsub("%s+", "-"):gsub("[^%w%._%-]", ""):gsub("%-%-+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+  s = s:sub(1, 100):gsub("%-+$", "")
+  if s:match("^%.*$") then return "" end
+  return s
+end
+
+-- What the wizard shows as he types: the folder the project will be (and whether it is free), the
+-- repo name it will get. `probe(path)` -> "missing" | "empty" | "full" | "file" (FX's stat). A typed
+-- "~" is `home`. ok only when the folder can be made; `why` stays nil while there is no name yet.
+-- `repo` is what he typed, else the project name's slug; repoWhy says what is wrong with it.
+function M.newProjectCheck(p, probe, home)
+  p = type(p) == "table" and p or {}
+  local parent = tostring(p.parent or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if parent:sub(1, 1) == "~" and type(home) == "string" then parent = home .. parent:sub(2) end
+  local name = tostring(p.name or "")
+  local out = { seq = tonumber(p.seq), ok = false }
+  local typed = tostring(p.repo or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  out.repo = (typed ~= "") and typed or M.repoSlug(name)
+  if out.repo == "" then
+    out.repoWhy = "name the GitHub repo (letters, digits, . - _)"
+  elseif not M.githubRepoOk(out.repo) then
+    out.repoWhy = string.format("%q", out.repo) .. " isn't a name GitHub takes (letters, digits, . - _ only)"
+  end
+  if name:match("^%s*$") then return out end
+  local dir, why = M.newProjectPath(parent, name)
+  if not dir then out.why = why; return out end
+  out.dir = dir
+  local state = type(probe) == "function" and probe(dir) or "missing"
+  out.folder = state
+  if state == "full" then
+    out.why = dir .. " already has files in it -- pick another name, or open it with Open existing"
+  elseif state == "file" then
+    out.why = dir .. " already exists and isn't a folder"
+  else
+    out.ok = true
+  end
+  return out
+end
+
+-- The step a refusal sends the wizard back to (1 where, 2 name, 3 GitHub, 4 start).
+M.NEWPROJECT_STEP = { folder = 2, args = 2, github = 3 }
+
+-- cc-newproject.sh's argv for the wizard's answers, or nil, why, the step to go back to.
+-- p = { parent, name, github = { owner, repo, visibility } | nil }; visibility defaults to private.
+function M.newProjectArgs(p)
+  p = type(p) == "table" and p or {}
+  local dir, why = M.newProjectPath(p.parent, p.name)
+  if not dir then
+    local relative = M.safeFolderName(p.name) ~= nil
+    return nil, why, relative and 1 or 2
+  end
+  local args = { "create", "--dir", dir, "--name", M.safeFolderName(p.name) }
+  local g = p.github
+  if type(g) == "table" then
+    if not M.githubOwnerOk(g.owner) then return nil, "pick a GitHub account or org for the repo", 3 end
+    if not M.githubRepoOk(g.repo) then
+      return nil, string.format("%q", tostring(g.repo or "")) .. " isn't a name GitHub takes (letters, digits, . - _ only)", 3
+    end
+    local vis = (g.visibility == nil or g.visibility == "") and "private" or g.visibility
+    if vis ~= "private" and vis ~= "public" then return nil, "a repo is private or public", 3 end
+    for _, a in ipairs({ "--github", g.owner .. "/" .. g.repo, "--visibility", vis }) do args[#args + 1] = a end
+  end
+  return args
+end
+
+-- The new session's first prompt. "Scope it first" asks for /pm init IN WORDS: a VS Code tab's
+-- slash menu runs whatever it fuzzy-matches when a prompt starts with "/" (the /rc trap). nil = none.
+M.NEWPROJECT_PM_LINE = "This is a new project. Set up its plan with me first: run /pm init."
+function M.newProjectTask(pmInit, task)
+  task = tostring(task or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if pmInit then return M.NEWPROJECT_PM_LINE .. (task ~= "" and ("\n\nWhat it's for: " .. task) or "") end
+  return task ~= "" and task or nil
+end
+
+local function npStr(v, cap) return type(v) == "string" and v:sub(1, cap or 300) or nil end
+local function npDecode(text)
+  if type(text) ~= "string" or text == "" or not M.json then return nil end
+  local ok, d = pcall(function() return M.json.decode(text) end)
+  return (ok and type(d) == "table") and d or nil
+end
+
+-- cc-newproject.sh owners -> { ok, user, orgs = { {login, role, canCreate, canPrivate, canPublic} }, why }.
+-- A name GitHub couldn't have is dropped (an account name that fails is not ok at all).
+function M.parseNewProjectOwners(text)
+  local d = npDecode(text)
+  if not d then return { ok = false, orgs = {}, why = "couldn't read gh's answer" } end
+  if d.ok ~= true then return { ok = false, orgs = {}, why = npStr(d.why) or "gh didn't say why" } end
+  if not M.githubOwnerOk(d.user) then return { ok = false, orgs = {}, why = "gh answered without an account name" } end
+  local out = { ok = true, user = d.user, orgs = {} }
+  for _, o in ipairs(type(d.orgs) == "table" and d.orgs or {}) do
+    if type(o) == "table" and M.githubOwnerOk(o.login) and #out.orgs < 100 then
+      out.orgs[#out.orgs + 1] = { login = o.login, role = npStr(o.role, 20),
+        canCreate = o.canCreate ~= false, canPrivate = o.canPrivate ~= false, canPublic = o.canPublic ~= false }
+    end
+  end
+  return out
+end
+
+-- cc-newproject.sh create -> { ok, dir, name, git = {ok, why}, github = {ok, repo, visibility, url, why} | nil }
+-- or { ok = false, why, step }. A script that printed nothing says what stderr said.
+function M.parseNewProjectResult(text, code, stderr)
+  local d = npDecode(text)
+  if not d then
+    local first = tostring(stderr or ""):match("[^\n]*%S[^\n]*") or ""
+    return { ok = false, step = 4, why = (first ~= "" and first:sub(1, 300))
+      or ("the new-project script couldn't run (exit " .. tostring(code) .. ")") }
+  end
+  if d.ok ~= true then
+    return { ok = false, step = M.NEWPROJECT_STEP[d.refused] or 4, why = npStr(d.why) or "refused" }
+  end
+  if type(d.dir) ~= "string" or d.dir:sub(1, 1) ~= "/" then
+    return { ok = false, step = 4, why = "the new-project script didn't say where it made the project" }
+  end
+  local out = { ok = true, dir = d.dir, name = npStr(d.name, 200) or d.dir:match("([^/]+)$") }
+  local g = type(d.git) == "table" and d.git or {}
+  out.git = { ok = g.ok ~= false, why = npStr(g.why) }
+  if type(d.github) == "table" then
+    local h = d.github
+    out.github = { ok = h.ok == true, repo = npStr(h.repo, 140), visibility = npStr(h.visibility, 10),
+                   url = npStr(h.url, 200), why = npStr(h.why) }
+  end
+  return out
+end
+
+-- The toast once a project is made.
+function M.newProjectToast(r)
+  if type(r) ~= "table" or not r.ok then return "❌ New project: " .. tostring(r and r.why or "not made") end
+  local name = tostring(r.name or r.dir)
+  if r.git and not r.git.ok then
+    return "⚠️ Created " .. name .. ", but its first commit failed: " .. tostring(r.git.why or "git said no")
+      .. (r.github and " -- so no GitHub repo either" or "")
+  end
+  local g = r.github
+  if not g then return "✅ Created " .. name .. " (no GitHub repo)" end
+  if g.ok then
+    return "✅ Created " .. name .. " -- " .. (g.url or ("github.com/" .. tostring(g.repo))):gsub("^https://", "")
+      .. " (" .. tostring(g.visibility or "private") .. ")"
+  end
+  return "⚠️ Created " .. name .. " locally, but GitHub repo " .. tostring(g.repo) .. " wasn't made: " .. tostring(g.why or "gh said no")
+end
+
 -- ===========================================================================
 -- Launch-flag helpers: a persona block and the extra spawn flags
 -- ===========================================================================

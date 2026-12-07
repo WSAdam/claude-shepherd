@@ -16057,5 +16057,117 @@ do
   eq("a merge Adam can still press stays Needs you on a working session", core.needsYouKind(live, NOW), "needs")
 end
 
+-- ---- Start new project: the wizard's rules (2026-12-07) ----
+-- Adam asked for Start new project to be a small wizard: where the folder goes, its name, and a
+-- GitHub repo under his account by default or one of his orgs. cc-newproject.sh does the work; these
+-- are the rules the panel checks as he types and the command it builds.
+do
+  -- the repo name a project name becomes
+  eq("spaces become hyphens", core.repoSlug("Alpha App"), "Alpha-App")
+  eq("runs of spaces and the ends collapse", core.repoSlug("  my  new   thing "), "my-new-thing")
+  eq("letters, digits, '.', '-' and '_' are kept", core.repoSlug("v2_api.client"), "v2_api.client")
+  eq("anything else is dropped", core.repoSlug("Ben's app (beta)!"), "Bens-app-beta")
+  eq("no leading or trailing hyphen", core.repoSlug("-lead-"), "lead")
+  eq("dots alone are no name", core.repoSlug(".."), "")
+  eq("GitHub's 100-character cap", core.repoSlug(("a"):rep(120)), ("a"):rep(100))
+  eq("nothing usable: empty", core.repoSlug("¿¡"), "")
+  eq("not a string: empty", core.repoSlug(nil), "")
+
+  -- GitHub's own name rules
+  check("an owner is letters, digits and single hyphens", core.githubOwnerOk("mrg-keystone") and core.githubOwnerOk("WSAdam"))
+  check("...never leading with a hyphen, never past 39", not core.githubOwnerOk("-x") and not core.githubOwnerOk(("a"):rep(40)))
+  check("...never with a slash or a space", not core.githubOwnerOk("a/b") and not core.githubOwnerOk("a b"))
+  check("a repo name is letters, digits, '.', '-', '_'", core.githubRepoOk("alpha-app_v2.0"))
+  check("...not a space, not just dots, not empty", not core.githubRepoOk("a b") and not core.githubRepoOk("..") and not core.githubRepoOk(""))
+
+  -- the check as he types: the folder it makes, whether that folder is free, the repo name
+  local states = { ["/w/full"] = "full", ["/w/empty"] = "empty", ["/w/afile"] = "file" }
+  local function probe(p) return states[p] or "missing" end
+  local c = core.newProjectCheck({ parent = "/w", name = "Alpha App" }, probe)
+  eq("the folder it will make", c.dir, "/w/Alpha App")
+  check("a new folder is fine", c.ok == true and c.why == nil)
+  eq("the repo name follows the project name", c.repo, "Alpha-App")
+  check("...and is a good one", c.repoWhy == nil)
+  c = core.newProjectCheck({ parent = "/w", name = "full" }, probe)
+  check("a folder with files in it: not ok, and says so  (" .. tostring(c.why) .. ")",
+    c.ok == false and tostring(c.why):find("already has files", 1, true) ~= nil)
+  check("an empty folder that exists is fine", core.newProjectCheck({ parent = "/w", name = "empty" }, probe).ok == true)
+  check("a FILE of that name: not ok", core.newProjectCheck({ parent = "/w", name = "afile" }, probe).ok == false)
+  c = core.newProjectCheck({ parent = "/w", name = "a/b" }, probe)
+  check("a name with a slash: not ok, in the validator's own words", c.ok == false and tostring(c.why):find("unsupported characters", 1, true) ~= nil)
+  check("a relative parent: not ok", core.newProjectCheck({ parent = "w", name = "x" }, probe).ok == false)
+  check("no name yet: not ok, and no noise about it", (function()
+    local e = core.newProjectCheck({ parent = "/w", name = "  " }, probe); return e.ok == false and e.why == nil end)())
+  eq("a typed ~ is his home", core.newProjectCheck({ parent = "~/Programming", name = "x" }, probe, "/Users/me").dir, "/Users/me/Programming/x")
+  c = core.newProjectCheck({ parent = "/w", name = "x", repo = "my repo" }, probe)
+  check("a repo name he typed is checked as typed  (" .. tostring(c.repoWhy) .. ")", c.repo == "my repo" and c.repoWhy ~= nil)
+  c = core.newProjectCheck({ parent = "/w", name = "¿¡" }, probe)
+  check("a project name that leaves no repo name asks for one", c.repo == "" and c.repoWhy ~= nil)
+  eq("the check carries his sequence number back", core.newProjectCheck({ seq = 7, parent = "/w", name = "x" }, probe).seq, 7)
+
+  -- the command
+  local a, why, step = core.newProjectArgs({ parent = "/w", name = "Alpha App",
+    github = { owner = "mrg-keystone", repo = "alpha-app", visibility = "private" } })
+  eq("create with a repo", table.concat(a or {}, "|"),
+     "create|--dir|/w/Alpha App|--name|Alpha App|--github|mrg-keystone/alpha-app|--visibility|private")
+  a = core.newProjectArgs({ parent = "/w", name = "solo" })
+  eq("create without one", table.concat(a or {}, "|"), "create|--dir|/w/solo|--name|solo")
+  a, why, step = core.newProjectArgs({ parent = "/w", name = "x", github = { owner = "acme", repo = "x", visibility = "internal" } })
+  check("a visibility other than private or public is refused at the GitHub step", a == nil and step == 3 and why ~= nil)
+  a, why, step = core.newProjectArgs({ parent = "/w", name = "x", github = { owner = "a b", repo = "x" } })
+  check("a bad owner is refused at the GitHub step", a == nil and step == 3)
+  a, why, step = core.newProjectArgs({ parent = "/w", name = "x", github = { owner = "acme", repo = "x y" } })
+  check("a bad repo name is refused at the GitHub step", a == nil and step == 3)
+  a, why, step = core.newProjectArgs({ parent = "/w", name = "a/b" })
+  check("a bad project name is refused at the name step", a == nil and step == 2 and why ~= nil)
+  a, why, step = core.newProjectArgs({ parent = "relative", name = "x" })
+  check("a relative parent is refused at the where step", a == nil and step == 1)
+  eq("visibility defaults to private", (core.newProjectArgs({ parent = "/w", name = "x", github = { owner = "acme", repo = "x" } }) or {})[9], "private")
+
+  -- the first prompt
+  eq("no plan, no task: no prompt", core.newProjectTask(false, ""), nil)
+  eq("a task alone is the prompt", core.newProjectTask(false, "  build a CLI "), "build a CLI")
+  local t = core.newProjectTask(true, "")
+  check("Scope it first starts the session on /pm init  (" .. tostring(t) .. ")", tostring(t):find("/pm init", 1, true) ~= nil)
+  check("...in words, never a leading slash (a VS Code tab's slash menu runs its own fuzzy match)", tostring(t):sub(1, 1) ~= "/")
+  t = core.newProjectTask(true, "a booking app")
+  check("...with his task after it", t:find("/pm init", 1, true) ~= nil and t:find("a booking app", 1, true) ~= nil)
+
+  -- reading the script's answers
+  local o = core.parseNewProjectOwners('{"ok":true,"user":"WSAdam","orgs":[{"login":"acme","role":"member","canCreate":true,"canPrivate":true,"canPublic":false},{"login":"bad name","canCreate":true},{"login":"locked","canCreate":false}]}')
+  eq("owners: the account", o.user, "WSAdam")
+  eq("owners: the orgs gh can name, bad ones dropped", #o.orgs, 2)
+  check("owners: what an org allows is kept", o.orgs[1].canPublic == false and o.orgs[1].canPrivate == true and o.orgs[2].canCreate == false)
+  o = core.parseNewProjectOwners('{"ok":false,"why":"gh isn\'t signed in -- run gh auth login"}')
+  check("owners: not ok keeps the why", o.ok == false and tostring(o.why):find("gh auth login", 1, true) ~= nil)
+  o = core.parseNewProjectOwners("garbage")
+  check("owners: an answer it can't read is not ok", o.ok == false and type(o.why) == "string")
+  o = core.parseNewProjectOwners('{"ok":true,"user":"-bad","orgs":[]}')
+  check("owners: an account name GitHub couldn't have is not ok", o.ok == false)
+
+  local r = core.parseNewProjectResult('{"ok":true,"dir":"/w/x","name":"x","git":{"ok":true,"why":null},"github":{"ok":true,"repo":"acme/x","visibility":"private","url":"https://github.com/acme/x","why":null}}', 0)
+  check("result: made, with its repo", r.ok == true and r.dir == "/w/x" and r.github.ok == true and r.github.url == "https://github.com/acme/x")
+  r = core.parseNewProjectResult('{"ok":false,"refused":"github","why":"acme/x already exists on GitHub"}', 2)
+  check("result: a refusal says which step", r.ok == false and r.step == 3 and tostring(r.why):find("already exists", 1, true) ~= nil)
+  r = core.parseNewProjectResult('{"ok":false,"refused":"folder","why":"has files"}', 2)
+  eq("result: a folder refusal goes back to the name step", r.step, 2)
+  r = core.parseNewProjectResult("", 127, "sh: cc-newproject.sh: No such file or directory")
+  check("result: a script that couldn't run says so", r.ok == false and tostring(r.why):find("No such file", 1, true) ~= nil and r.step == 4)
+  r = core.parseNewProjectResult('{"ok":true,"dir":"relative"}', 0)
+  check("result: a made project must name an absolute folder", r.ok == false)
+
+  -- the toast once it's made
+  local function toast(json) return core.newProjectToast(core.parseNewProjectResult(json, 0)) end
+  local s = toast('{"ok":true,"dir":"/w/x","name":"x","git":{"ok":true},"github":{"ok":true,"repo":"acme/x","visibility":"private","url":"https://github.com/acme/x"}}')
+  check("toast: made, with the repo and its visibility  (" .. s .. ")", s:find("✅", 1, true) == 1 and s:find("acme/x", 1, true) ~= nil and s:find("private", 1, true) ~= nil)
+  s = toast('{"ok":true,"dir":"/w/x","name":"x","git":{"ok":true},"github":{"ok":false,"repo":"acme/x","why":"GraphQL: boom"}}')
+  check("toast: made, but the repo wasn't -- says so with GitHub's words  (" .. s .. ")",
+    s:find("⚠️", 1, true) == 1 and s:find("acme/x", 1, true) ~= nil and s:find("GraphQL: boom", 1, true) ~= nil)
+  s = toast('{"ok":true,"dir":"/w/x","name":"x","git":{"ok":false,"why":"no identity"},"github":null}')
+  check("toast: the first commit failed -- says so", s:find("⚠️", 1, true) == 1 and s:find("no identity", 1, true) ~= nil)
+  s = toast('{"ok":true,"dir":"/w/x","name":"x","git":{"ok":true},"github":null}')
+  check("toast: a local-only project", s:find("✅", 1, true) == 1 and s:find("no GitHub repo", 1, true) ~= nil)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

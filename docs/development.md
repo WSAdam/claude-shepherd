@@ -46,6 +46,9 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
   references are [skills/pm/references/interview.md](../skills/pm/references/interview.md) (the
   init interview) and [skills/pm/references/formats.md](../skills/pm/references/formats.md) (the
   plan's file formats). The installers copy them to `~/.claude/skills/pm/`.
+- [cc-newproject.sh](../cc-newproject.sh) is behind the New session dialog's Start new project
+  wizard: it lists the GitHub accounts a new repo can go under, then makes the folder, its first
+  commit on `main` and, if you asked, the repo, checking the name is free before anything is made.
 - [cc-commits.sh](../cc-commits.sh) counts commits for the footer, and
   [cc-scrub.js](../cc-scrub.js) scrubs a transcript window for a captured scenario.
 - [cc-lib.sh](../cc-lib.sh) holds the helpers the hooks share, the three Stop guards among them.
