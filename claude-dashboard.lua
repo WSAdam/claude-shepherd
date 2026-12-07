@@ -10181,6 +10181,7 @@ local function spawnEditorWindow(spec)
       -- spawnSeqHandles so a later spawn supersedes it; `after` keeps timers GC-safe.
       local waitMax  = tonumber(spec.coldWindowWait) or 25
       local activate = tonumber(spec.coldActivate) or 6
+      local spawnedAt = os.time()   -- the new session's card is one written at or after this
       local function sched(d, fn) spawnSeqHandlesByKey[ladderKey] = { after(d, fn) }; return spawnSeqHandlesByKey[ladderKey] end
       local function deliver()
         -- R1-19: gate the task body on a POSITIVE window match. focusProject with
@@ -10205,11 +10206,7 @@ local function spawnEditorWindow(spec)
               print("[cc-orch] vscode cold-start: no window match -- task NOT delivered")
               return
             end
-            -- R1-10: save + restore the user's clipboard around the task paste (the
-            -- established pasteIntoWindow convention) so a cold-start spawn doesn't
-            -- silently clobber it (once per A/B variant otherwise).
-            local prevClip = hs.pasteboard.readString()
-            sched(2.0, function()
+            local function pasteTask()
               local matched2 = focusProject(name, proj, spec.editor, true, spawnMatch)  -- re-assert (Welcome/trust may have stolen focus)
               if matched2 == false then
                 print("[cc-orch] vscode cold-start: no window match on re-assert -- task NOT delivered")
@@ -10218,6 +10215,11 @@ local function spawnEditorWindow(spec)
               if FOCUS_EDITOR_KEY then hs.eventtap.keyStroke(FOCUS_EDITOR_KEY[1], FOCUS_EDITOR_KEY[2]) end
               if FOCUS_CHAT_KEY then hs.eventtap.keyStroke(FOCUS_CHAT_KEY[1], FOCUS_CHAT_KEY[2]) end
               print("[cc-orch] vscode: typing initial task into the Claude input")
+              -- R1-10: save + restore the user's clipboard around the task paste (the
+              -- established pasteIntoWindow convention) so a cold-start spawn doesn't
+              -- silently clobber it (once per A/B variant otherwise). Read right before the
+              -- paste: the wait for the session can be long enough for him to copy something.
+              local prevClip = hs.pasteboard.readString()
               hs.pasteboard.setContents(spec.task)
               hs.eventtap.keyStroke({ "cmd" }, "v")  -- paste (reliable on a busy window)
               sched(0.6, function()
@@ -10225,7 +10227,26 @@ local function spawnEditorWindow(spec)
                 if prevClip then pcall(function() hs.pasteboard.setContents(prevClip) end) end
                 print("[cc-orch] vscode: initial task submitted")
               end)
-            end)
+            end
+            -- 2026-12-07: wait for the session itself, not a fixed 2s -- Free Money's /pm init was
+            -- pasted a second before its session started and was lost (core.coldTaskStep).
+            local waited = 0
+            local function waitSession()
+              local step = core.coldTaskStep(FX._shownItems, proj, spawnedAt, waited, core.COLD_TASK_WAIT)
+              if step == "deliver" then
+                print(string.format("[cc-orch] vscode cold-start: its session started ~%.1fs after the extension opened; pasting the task in %ss",
+                  waited, core.COLD_TASK_SETTLE))
+                sched(core.COLD_TASK_SETTLE, pasteTask)
+              elseif step == "wait" then
+                waited = waited + 0.5
+                sched(0.5, waitSession)
+              else
+                print("[cc-orch] ⚠️ vscode cold-start: no session seen " .. core.COLD_TASK_WAIT
+                  .. "s after opening the extension; pasting the task anyway (best-effort)")
+                sched(0, pasteTask)
+              end
+            end
+            sched(0.5, waitSession)
           end
         end)
       end

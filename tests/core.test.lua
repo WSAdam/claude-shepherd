@@ -16169,5 +16169,26 @@ do
   check("toast: a local-only project", s:find("✅", 1, true) == 1 and s:find("no GitHub repo", 1, true) ~= nil)
 end
 
+-- ---- A new VS Code project's first prompt waits for its session (2026-12-07) ----
+do
+  -- 2026-12-07: Free Money's /pm init prompt was pasted at 11:02:56 on a fixed 2s delay after ⌘Esc,
+  -- one second BEFORE its Claude session started (SessionStart 11:02:57); the session never got it.
+  local START = 1796659365                       -- the spawn, 11:02:45
+  local DIR = "/Users/adam/Programming/Free Money"
+  local started = { { key = "2a331d24", cwd = DIR, status = "idle", since = 1796659377, updated = 1796659377,
+                      editor = "vscode", session_pid = "76616" } }
+  eq("no session yet, 3s after ⌘Esc: wait (the old fixed delay pasted right here)", core.coldTaskStep({}, DIR, START, 3, 20), "wait")
+  eq("its session has started: paste", core.coldTaskStep(started, DIR, START, 4, 20), "deliver")
+  eq("...a trailing slash on either side is the same folder", core.coldTaskStep(started, DIR .. "/", START, 4, 20), "deliver")
+  eq("an older session's card in the same folder doesn't count",
+     core.coldTaskStep({ { cwd = DIR, since = START - 600, updated = START - 600 } }, DIR, START, 4, 20), "wait")
+  eq("a session in another folder doesn't count",
+     core.coldTaskStep({ { cwd = "/Users/adam/Programming/Free", since = START + 5 } }, DIR, START, 4, 20), "wait")
+  eq("a remote card doesn't count", core.coldTaskStep({ { cwd = DIR, since = START + 5, remote = true } }, DIR, START, 4, 20), "wait")
+  eq("no session by the deadline: paste anyway, best-effort as before", core.coldTaskStep({}, DIR, START, 20, 20), "giveup")
+  eq("nothing to read: wait", core.coldTaskStep(nil, DIR, START, 0, 20), "wait")
+  eq("a missing deadline uses the default", core.coldTaskStep({}, DIR, START, core.COLD_TASK_WAIT, nil), "giveup")
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

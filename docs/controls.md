@@ -199,7 +199,8 @@ without a folder falls back to the same prompts.)
 
 - **Open existing / Start new project**: open a folder, or create a new one and start in it. A new
   project gets extra settle time, opens VS Code with `--disable-workspace-trust`, and **pastes** the
-  initial task, so the prompt reliably lands.
+  initial task once its Claude session has started (its card appears; up to 20 seconds, then
+  best-effort), so the prompt isn't lost to the extension's startup.
 - **Start new project** is a four-step wizard ([cc-newproject.sh](../cc-newproject.sh) does the work):
   1. **Where**: the folder the project goes in (search, Recent or Browse). It starts at the folder the
      dialog browses first, `~/Programming`, so Next works straight away. Its own folder is made inside.

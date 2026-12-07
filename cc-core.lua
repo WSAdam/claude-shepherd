@@ -22895,6 +22895,27 @@ function M.coldStartStep(windowSeen, elapsed, waitMax)
   return "giveup"
 end
 
+-- ---- A cold start's first prompt waits for its session (2026-12-07) --------
+-- Free Money's /pm init prompt was pasted on a fixed 2s delay after ⌘Esc -- one second BEFORE the
+-- extension's Claude session started -- and the session never got it. The paste now waits until the
+-- new session's own card appears: a local status file for the project folder, written at or after
+-- the spawn (SessionStart writes one as the panel's session starts). "deliver" once it has, "wait"
+-- before, "giveup" past maxWait (the paste then goes best-effort, as it always did). Pure.
+M.COLD_TASK_WAIT = 20      -- seconds after ⌘Esc to wait for the session
+M.COLD_TASK_SETTLE = 1.5   -- then this long for its input to take a prompt
+function M.coldTaskStep(items, proj, startedAt, elapsed, maxWait)
+  local want = M.normDir(proj)
+  startedAt = tonumber(startedAt) or 0
+  for _, it in ipairs(type(items) == "table" and items or {}) do
+    if type(it) == "table" and not it.remote and type(it.cwd) == "string" and M.normDir(it.cwd) == want then
+      local t = math.max(tonumber(it.since) or 0, tonumber(it.updated) or 0)
+      if t >= startedAt - 1 then return "deliver" end
+    end
+  end
+  if (tonumber(elapsed) or 0) >= (tonumber(maxWait) or M.COLD_TASK_WAIT) then return "giveup" end
+  return "wait"
+end
+
 -- ---- Per-spawn cold-start ladder key (R1-09) -------------------------------
 -- Each concurrent spawn (notably an A/B cohort, which spawns N variants in a
 -- synchronous loop) needs its OWN cold-start ladder storage slot. A single shared

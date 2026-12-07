@@ -764,6 +764,12 @@ do
         src:find("core.spawnLadderKey(spec)", 1, true) ~= nil
         and src:find("spawnSeqHandlesByKey[ladderKey]", 1, true) ~= nil)
   -- R1-19: the cold-start deliver path is delivery-gated (no paste on a window miss).
+  -- 2026-12-07: Free Money's /pm init prompt was pasted on a fixed 2s delay after ⌘Esc, a second
+  -- before its session started, and was lost. The paste now waits for the session's own card.
+  check("spawn-pin: cold-start waits for the new session before pasting the task (core.coldTaskStep)",
+        src:find("core.coldTaskStep(FX._shownItems, proj, spawnedAt, waited", 1, true) ~= nil)
+  check("spawn-pin: cold-start no longer pastes on a fixed delay after ⌘Esc",
+        src:find("local prevClip = hs.pasteboard.readString()\n            sched(2.0, function()", 1, true) == nil)
   check("spawn-pin: cold-start task is delivery-gated (no paste on window miss)",
         src:find("task NOT delivered", 1, true) ~= nil)
   -- R1-10: the user's clipboard is saved + restored around the cold-start task paste.
