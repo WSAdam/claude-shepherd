@@ -68,6 +68,10 @@ assert_eq "the project's merge order is esc()'d"            "yes" "$(has 'esc(p.
 # which is a file on disk all the same
 assert_eq "a lease's port is esc()'d"                     "yes" "$(has 'esc(String(ls.port))')"
 assert_eq "a lease's tooltip (its database path) is esc()'d" "yes" "$(has "title=\"'+esc(leaseTitle(ls))+'\"")"
+# phone spawn (2026-12-07): a failed server's chip carries the last line of the server's own log
+# (tests/phone-badge.test.js runs the real phoneBadge)
+assert_eq "the phone chip's tooltip is esc()'d" "yes" "$(has "title=\"'+esc(ph.tip || \"\")+'\"")"
+assert_eq "the phone chip's label is esc()'d"   "yes" "$(has "esc(ph.label)")"
 # (2026-11-19: the moved task packet's meta pin went with task packets.)
 # (2026-11-19: the decisions inbox's esc() pins went with the Inbox and its inboxRowsHtml.)
 # the Compare tab (2026-10-27; it replaced the Requirements tab, whose rq.* checks went with it): a

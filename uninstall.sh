@@ -46,7 +46,7 @@ fi
 # Shepherd's settings and state under ~/.claude (--purge only)
 STATE="cc-ab.json cc-agents.json cc-approved cc-ask cc-audit cc-automodel cc-autopilot cc-autotitles.json cc-bridge cc-coach
   cc-compare.json cc-config.json cc-decide cc-decide.sh cc-exports cc-fleet cc-gate-tools cc-gate.enabled cc-groups.json cc-guard cc-hidden.json cc-hold cc-inbox cc-labels.json
-  cc-lease cc-ledger cc-lesson cc-lock.json cc-main-green.json cc-mcp-configs cc-mcp.json cc-merge cc-native cc-notes cc-pin.sh cc-pins cc-policy cc-policy-override cc-presets.json
+  cc-lease cc-ledger cc-lesson cc-lock.json cc-main-green.json cc-mcp-configs cc-mcp.json cc-merge cc-native cc-notes cc-phone cc-pin.sh cc-pins cc-policy cc-policy-override cc-presets.json
   cc-prompts cc-queue cc-recent-dirs.json cc-reqs.json cc-restart.json cc-resume cc-resume.sh cc-rules.json cc-run cc-scenarios cc-schedules.json cc-scratch cc-send cc-send.sh cc-shepherd.log cc-skill-labels.json cc-tickets
   cc-status cc-status-mirror cc-talk cc-templates.json cc-usage-state.json cc-worklist.json cc-worklist-archive.json"
 
@@ -94,6 +94,22 @@ if [ -f "$SETTINGS" ]; then
     fi
   fi
 fi
+
+# 1b. The Remote Control servers Shepherd kept for phone spawn (2026-12-07), purge or not: nothing
+# manages them once Shepherd is gone, and each lets the Claude app start sessions on this Mac. Only a
+# pid whose process is still a `remote-control` server started when its pid file says (D-3); Claude
+# ends the sessions each one started.
+for pf in "$CLAUDE_DIR"/cc-phone/*.pid; do
+  [ -f "$pf" ] || continue
+  pid="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$pf" | head -n 1)"
+  [ -n "$pid" ] || continue
+  want="$(sed -n 's/.*"lstart"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$pf" | head -n 1 | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')"
+  have="$(ps -o lstart= -p "$pid" 2>/dev/null | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')"
+  [ -z "$want" ] || [ "$have" = "$want" ] || continue
+  case " $(ps -o command= -p "$pid" 2>/dev/null) " in
+    *' remote-control '*) kill -TERM "$pid" 2>/dev/null && echo "✅ stopped the phone-spawn server Shepherd kept (pid $pid)" ;;
+  esac
+done
 
 # 2. The files install.sh copied (only those names -- a user's own cc-*.sh stays).
 for f in $CLAUDE_FILES; do rm -f "$CLAUDE_DIR/$f"; done

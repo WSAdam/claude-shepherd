@@ -188,6 +188,50 @@ into Kitty windows.
 > "whoever can reach my claude.ai". Turn `remoteControl.onSpawn` / `sweepOnStartup` off in ⚙ Settings
 > if that's broader than you want.
 
+### Start sessions from your phone
+
+Remote Control on its own lets you drive sessions that are already running. To **start** one from the
+Claude app, turn its project on: right-click the project's card → **Phone can start sessions here** →
+**Turn on**. It is off by default, per project (2026-12-07).
+
+> **Security: anyone signed in to your claude.ai account can then start Claude sessions on this Mac.**
+> With a project turned on, a session can be *started*, not just driven, in that project's main
+> checkout from claude.ai or the Claude app. Claude Code's own help adds that your claude.ai projects
+> can ask Claude to work in that folder too. Those sessions run as you, with your files, credentials
+> and shell. Turn it on only for projects where that is acceptable, and off when you don't need it.
+
+- **What runs.** One `claude remote-control --spawn same-dir --name <folder>` per project, in its main
+  checkout. It uses the newest claude the VS Code (or Cursor) extension bundles, which is what your
+  sessions run (`phoneSpawn.claudeBin` overrides it). It runs through your login shell, so its sessions
+  get the same PATH as a terminal. Its output goes to `~/.claude/cc-phone/<folder>-<id>.log`.
+- **same-dir, not worktree.** Every session you start from the app begins in the main checkout, like a
+  tab you open there. Your CLAUDE.md's worktree rule applies to it as to any other session: a unit
+  enters its own `.claude/worktrees/<slug>`, so it keeps Shepherd's naming, leases and merge flow.
+  Claude's `--spawn worktree` mode was decided against (2026-12-07): it names and places worktrees
+  itself, outside that convention, and removes them when the server stops.
+- **Options.** Claude pre-creates one session when the server starts, so the app has somewhere to type
+  at once. `phoneSpawn.preCreate: false` turns that off. `phoneSpawn.capacity` caps how many sessions
+  run at once (Claude's default is 32).
+- **On the card.** The chip reads **📱 phone** while the server runs (its pid and uptime are in the
+  tooltip), or 📱 starting…, 📱 restarting in Ns, 📱 phone failed. The sessions it starts are ordinary
+  Claude Code sessions, so their hooks give them cards; those cards say **📱 from phone**. They have no
+  window on this Mac, so Shepherd never types into them: nudge, clear, close and the rest are refused.
+  Held approvals and questions still answer on the card. Answer and end them in the app.
+- **Kept running.** If the server exits on its own, Shepherd restarts it after 5 seconds, then 10, 20
+  and so on up to 5 minutes. A run of 10 minutes or more resets the count. After 8 exits in a row
+  Shepherd stops retrying and shows one toast. The chip's tooltip then shows the server's last line
+  (not signed in, a folder never trusted, and so on). Turn it off and on to try again.
+- **Reloads.** The server's pid is kept in `~/.claude/cc-phone/<folder>-<id>.pid`. After a Hammerspoon
+  reload, Shepherd checks that pid with `ps` before it starts anything: the same process, the same
+  start time, a `remote-control` command. A reload never starts a second server.
+- **Turning it off** (the same menu → **Turn off**) sends SIGTERM to that one server, after the same
+  check, and to nothing else (D-3). Claude Code then ends the sessions that server started.
+  `uninstall.sh` stops the servers the same way, and `--purge` removes `~/.claude/cc-phone`.
+- **A folder Claude Code hasn't trusted yet** can't be asked about, because the server has no
+  terminal. Run `claude` there once first.
+- Not yet checked end to end from a phone: the flags and their behaviour were read from the 2.1.337
+  CLI, never run against claude.ai.
+
 ## SSH status bridge
 
 A provider can carry `ssh: {"host": "devbox", "user": "me"}`: its sessions (when `spawn.provider` names

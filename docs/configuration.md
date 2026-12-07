@@ -52,7 +52,7 @@ form-managed block is dropped on Save. Its tabs:
 
 File-only switches include, among others: `providers` and `spawn.provider`
 ([provider profiles](providers-and-integrations.md#providers-and-models)), `hotkeys`, `voice`, `pricing.*`, `merge.*`, `verify.*`,
-`gate.fence`, `lease.*`,
+`gate.fence`, `lease.*`, `phoneSpawn.*`,
 `coach.*`, `radar.*`, `schedLock.*`, `timeLost.*`, `score.weights`,
 `subagents.*`, `status.resumeSlack`, `autoContinue.backoff.*`, `fleet.enabled`, `commits.*`,
 `usage.limitAlerts.*`, `ask.waitSeconds`, `ask.awayIdleSeconds`, `native.waitSeconds`, `tabless.autoEndMinutes`, `escalation.hung`, `search.*`,
@@ -103,6 +103,7 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `coach.evidence.minItems` / `cooldownHours` / `dailyUsd` | unset: no evidence runs / `24` / `3` (evidence runs also need `coach.enabled`) | `10` | [Evidence runs](automation.md#the-coach) |
 | `lease.enabled` | `true` | | [Worktree leases](fleet.md#worktree-leases) |
 | `lease.portFrom` / `portTo` / `dbDir` | `4100` / `4199` / `~/.claude/cc-lease/db` | | [Worktree leases](fleet.md#worktree-leases) |
+| `phoneSpawn.preCreate` / `capacity` / `claudeBin` | `true` (Claude pre-creates one session) / Claude's own (32) / the newest claude the VS Code or Cursor extension bundles. Which projects are on is the card's menu, not this file | | [Start sessions from your phone](providers-and-integrations.md#start-sessions-from-your-phone) |
 | `gate.fence` | `false` | `true` | [Worktree fence](approvals-and-policies.md#worktree-fence) |
 | `policies.alwaysAsk.patterns` | `[]` (the built-ins always apply) | | [Always-ask commands](approvals-and-policies.md#always-ask-commands) |
 | `ask.waitSeconds` | `120` (at most 3600) | | [Answer questions from Shepherd](approvals-and-policies.md#answer-questions-from-shepherd) |
@@ -183,6 +184,7 @@ Everything lives under `~/.claude/`:
 | `cc-notes/` | [Handoff notes](automation.md#handoff-notes), and [auto-compact](automation.md#auto-compact-with-notes)'s due-ats and each session's own notes |
 | `cc-bridge/` | The tab bridge's per-window tab lists and command folders |
 | `cc-lease/` | [Worktree leases](fleet.md#worktree-leases): each repo's leased ports and database paths, and (by default) the databases in `db/` |
+| `cc-phone/` | [Start sessions from your phone](providers-and-integrations.md#start-sessions-from-your-phone): `projects.json` (the projects turned on), and each server's `.pid` and `.log`. `uninstall.sh` stops the servers even without `--purge` |
 | `cc-restart.json` | Left by restart in place, removed 2026-11-19: nothing reads it; `--purge` deletes it |
 | `cc-coach/` | [The coach](automation.md#the-coach)'s files per repo, named by the main checkout's encoded project folder (`-Users-you-code-app`): its suggestions, its log (merge notes, checker findings, filed lessons, main-went-red entries), `<repo>.applied.json` (applied edits), `<repo>.lessons.json` (the lessons ledger) and `<repo>.memory-backup/` (auto-memory backups for Undo); `evidence-spend.json` (today's evidence-run spend); `global.json` and `global.claude-backup/` for [lessons learned across repos](automation.md#across-repos) |
 | `cc-lesson/` | Lessons filed with `cc-lesson.sh`, until Shepherd moves them into the coach's log |

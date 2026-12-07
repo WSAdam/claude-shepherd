@@ -130,6 +130,9 @@ echo ""
 echo "== bash: uninstaller =="
 bash "$DIR/uninstall.test.sh" || fail=1
 echo ""
+echo "== bash: uninstall stops the phone-spawn servers Shepherd kept, and only them (real processes) =="
+bash "$DIR/phone-uninstall.test.sh" || fail=1
+echo ""
 echo "== bash: double-click bootstrap =="
 bash "$DIR/bootstrap.test.sh" || fail=1
 echo ""
@@ -319,6 +322,9 @@ echo ""
 echo "== lua: no keystrokes into a window shared by several sessions (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/shared-window.test.lua" || fail=1
 echo ""
+echo "== lua: phone spawn -- one Remote Control server per chosen project: restarted with backoff, stopped (only it) when turned off, found again after a reload; its sessions get no keystrokes (pure + behavioral, stubbed hs) =="
+HOME="$(mktemp -d)" lua "$DIR/phone-spawn.test.lua" || fail=1
+echo ""
 echo "== lua: readiness before typing -- automated sends wait for a session that can take them (behavioral, stubbed hs + kitty) =="
 HOME="$(mktemp -d)" lua "$DIR/readiness.test.lua" || fail=1
 echo ""
@@ -507,6 +513,9 @@ lua "$DIR/leases.test.lua" || fail=1
 echo ""
 echo "== node: a card shows its worktree's leased :PORT, the database path in the tooltip, both escaped (behavioral, runs the shipped leaseBadge) =="
 node "$DIR/lease-badge.test.js" || fail=1
+echo ""
+echo "== node: a phone-spawn project's card shows its 📱 chip, a session the app started says so, both escaped (behavioral, runs the shipped phoneBadge) =="
+node "$DIR/phone-badge.test.js" || fail=1
 echo ""
 echo "== lua: where the time went -- turns, retries, exits and tokens folded from literal and scrubbed transcripts, the index's plan, the tick's episodes as ledger events, the view's callouts =="
 lua "$DIR/time-lost.test.lua" || fail=1

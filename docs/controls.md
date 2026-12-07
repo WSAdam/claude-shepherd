@@ -64,6 +64,10 @@ In order (a remote SSH-bridge tile offers only Relabel and Set group):
   clean SessionEnd. On a **running** session the tile comes back within seconds, because the hooks
   rewrite it; use **Hide** for that. A `/clear` (or restart) leaves a duplicate tile behind; the
   panel prunes it once the fresh session is live in the same window.
+- **Phone can start sessions here** (repo cards; ticked while on): confirm, then Shepherd keeps a
+  Remote Control server in the project's main checkout, so the Claude app can start sessions there.
+  Anyone signed in to your claude.ai account can then start sessions on this Mac
+  ([Start sessions from your phone](providers-and-integrations.md#start-sessions-from-your-phone)).
 - **Drain (finish turn, then close)**: shown when `drain.enabled`. Waits for the in-flight turn to
   finish, then closes (at once if already idle or done).
 - **Respawn from cwd**: shown when `respawn.enabled`. Relaunches a dead or stale session from its

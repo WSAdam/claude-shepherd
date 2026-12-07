@@ -47,6 +47,7 @@ const lib = new Function(
   "function rcOffBadge(){ return ''; }\n" +     // 2026-10-22: the Remote Control chip joined the row
   "function planBadge(){ return ''; }\n" +      // 2026-12-05: the plan chip joined the row
   "function diffBadge(){ return ''; }\n" +      // 2026-12-07: the branch-diff chip joined the row
+  "function phoneBadge(){ return ''; }\n" +     // 2026-12-07: the phone-spawn chip joined the row
   escSrc + "\n" + titleSrc + "\n" + badgeSrc + "\n" + badgesSrc +
   "\nreturn { leaseBadge, badgesHtml };")();
 

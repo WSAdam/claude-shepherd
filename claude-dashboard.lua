@@ -328,7 +328,7 @@ function FX.targetFor(it)
   it = it or {}
   return { key = it.key, name = it.name, cwd = it.cwd, editor = it.editor, origin = it.originDir,
            kittyWindowId = it.kitty_window_id, kittyListenOn = it.kitty_listen_on,
-           shared = it.sharedWindow }
+           shared = it.sharedWindow, noWindow = it.phoneSpawned or nil }
 end
 
 -- Shared windows (2026-09-10): a keystroke meant for one of several Claude sessions in one
@@ -337,6 +337,22 @@ end
 -- the item). One log line per refusal; an alert at most once a minute per session.
 -- Returns true when it refused.
 function FX.refuseShared(target, what)
+  -- 2026-12-07 (phone spawn): a session the Claude app started through a project's Remote Control
+  -- server has no window here; its folder's window belongs to other sessions
+  if type(target) == "table" and not target.remote and (target.noWindow or target.phoneSpawned) then
+    local name = tostring(target.label or target.name or "?")
+    print("[cc-dashboard] ⚠️ " .. tostring(what or "keys") .. " NOT sent to '" .. name
+      .. "': the Claude app started it and it has no window on this Mac")
+    FX._refusedAt = FX._refusedAt or {}
+    local k, now = tostring(target.key or name), FX.now()
+    if not FX._refusedAt[k] or now - FX._refusedAt[k] >= 60 then
+      FX._refusedAt[k] = now
+      pcall(function()
+        FX.alert("Shepherd won't type into " .. name .. ": the Claude app started it and it has no window on this Mac. Answer it in the app.")
+      end)
+    end
+    return true
+  end
   if type(target) ~= "table" or target.editor == "kitty" or target.remote then return false end
   local n = tonumber(target.shared or target.sharedWindow) or 0
   if n <= 1 then return false end
@@ -6511,6 +6527,287 @@ function FX.stepRemoteControl(list, cfg)
       .. tostring(now - (R.offSince[it.key] or now)) .. "s")
     FX.typeWhenReady(it, "rc-sweep", function() FX.typeIntoWindow(FX.targetFor(it), t.command) end,
       { summary = t.command .. " (not in Remote Control)" })
+  end
+end
+
+-- ---- Phone spawn: a Remote Control server per chosen project (2026-12-07, mining round 5 #17) ----
+-- The Claude app can START a session in a project Adam turns this on for (the card's menu, default
+-- off): Shepherd keeps ONE `claude remote-control --spawn same-dir` server in its main checkout
+-- (core.PHONE). The supervisor -- a login shell, so the sessions it starts get Adam's PATH -- is a
+-- RETAINED hs.task; the server runs in its background and writes cc-phone/<id>.pid, so a reload that
+-- takes the shell leaves the server to be found again: the first tick after a reload checks every pid
+-- file with ps BEFORE it starts anything. Liveness is a background ps (FX.phoneProbe), never hs.execute
+-- on the tick. Stopping signals only Shepherd's own server, re-checked right before the signal (D-3);
+-- Claude ends the sessions that server started. State hangs on FX (the main chunk is at the cap).
+FX.PHONE_DIR = os.getenv("CC_PHONE_DIR") or ((os.getenv("HOME") or "") .. "/.claude/cc-phone")
+function FX.phoneState()
+  if not FX._phone then FX._phone = { recs = {}, on = nil, onAt = 0, probeAt = 0, probing = false } end
+  return FX._phone
+end
+function FX.phoneFile(root, ext)
+  local id = core.phoneServerId(root)
+  return id and (FX.PHONE_DIR .. "/" .. id .. ext) or nil
+end
+-- The projects Adam turned it on for (Shepherd's own file; re-read at most every 30s).
+function FX.phoneProjects()
+  local P, now = FX.phoneState(), FX.now()
+  if not P.on or now - (P.onAt or 0) >= 30 then
+    P.on = core.phoneProjectsParse(FX.readFile(FX.PHONE_DIR .. "/projects.json") or "")
+    P.onAt = now
+  end
+  return P.on
+end
+-- The card menu's switch. Off stops the project's server now.
+function FX.phoneSetProject(root, on)
+  root = core.normDir(root)
+  if not core.phoneServerId(root) then return false end
+  local set = core.phoneProjectsParse(FX.readFile(FX.PHONE_DIR .. "/projects.json") or "")
+  set[root] = on and true or nil
+  pcall(function() hs.fs.mkdir(FX.PHONE_DIR) end)
+  if not FX.writeFileAtomic(FX.PHONE_DIR .. "/projects.json", core.phoneProjectsEncode(set)) then
+    print("[cc-dashboard] ❌ phone spawn: couldn't write " .. FX.PHONE_DIR .. "/projects.json")
+    FX.alert("📱 Phone spawn: couldn't save the setting")
+    return false
+  end
+  local P = FX.phoneState()
+  P.on, P.onAt = set, FX.now()
+  local name = root:match("([^/]+)$") or root
+  if on then
+    print("[cc-dashboard] 🚀 phone spawn ON for " .. root)
+    FX.alert("📱 " .. name .. ": the Claude app can start sessions here now")
+  else
+    print("[cc-dashboard] phone spawn OFF for " .. root)
+    if P.recs[root] then FX.phoneStop(root) end
+    FX.alert("📱 " .. name .. ": phone spawn off")
+  end
+  return true
+end
+-- The claude to run: phoneSpawn.claudeBin, else the newest the VS Code / Cursor extension bundles
+-- (what Adam's sessions run), else a known CLI install. No login-shell lookup: that is a synchronous
+-- hs.execute, and a start can happen on the tick.
+function FX.phoneBin(cfg)
+  local c = core.config(cfg, "phoneSpawn.claudeBin", nil)
+  if type(c) == "string" and c ~= "" and FX.fileExists(c) then return c end
+  local home = os.getenv("HOME") or ""
+  for _, ext in ipairs({ home .. "/.vscode/extensions", home .. "/.cursor/extensions" }) do
+    local newest = core.newestClaudeExtension(FX.readDir(ext))
+    local p = newest and (ext .. "/" .. newest .. "/resources/native-binary/claude")
+    if p and FX.fileExists(p) then return p end
+  end
+  for _, p in ipairs({ home .. "/.local/bin/claude", home .. "/.claude/local/claude" }) do
+    if FX.fileExists(p) then return p end
+  end
+  return nil
+end
+function FX.phoneReadPid(path)
+  local ok, t = pcall(function() return core.json.decode(FX.readFile(path) or "") end)
+  if not ok or type(t) ~= "table" then return nil end
+  local pid = core.phonePid(t.pid)
+  if not pid or type(t.root) ~= "string" then return nil end
+  return { pid = tonumber(pid), root = core.normDir(t.root), lstart = type(t.lstart) == "string" and t.lstart or nil }
+end
+function FX.phoneWritePid(root, rec)
+  local path = FX.phoneFile(root, ".pid")
+  if not path or not rec.pid then return end
+  FX.writeFileAtomic(path, hs.json.encode({ pid = tonumber(rec.pid), root = root, lstart = rec.lstart }))
+end
+function FX.phoneStart(root)
+  local P, cfg = FX.phoneState(), loadConfig()
+  local pidFile, logFile = FX.phoneFile(root, ".pid"), FX.phoneFile(root, ".log")
+  if not pidFile then return nil end
+  local rec = P.recs[root] or { failures = 0 }
+  P.recs[root] = rec
+  pcall(function() hs.fs.mkdir(FX.PHONE_DIR) end)
+  os.remove(pidFile)   -- only ever after its server was seen gone (or never existed)
+  local size = hs.fs.attributes(logFile, "size")   -- one value: a missing file also returns its error
+  size = tonumber(size)
+  if size and size > core.PHONE.logMax then os.rename(logFile, logFile .. ".1") end
+  rec.pid, rec.lstart, rec.task, rec.exited, rec.stopping, rec.signalledAt, rec.resignalled = nil, nil, nil, nil, nil, nil, nil
+  rec.startedAt = FX.now()
+  local bin = FX.phoneBin(cfg)
+  if not bin then
+    rec.state, rec.lastLine = "failed", "No claude found: set phoneSpawn.claudeBin in cc-config.json"
+    print("[cc-dashboard] ❌ phone spawn: no claude binary to run in " .. root)
+    return rec
+  end
+  local script = core.phoneServerScript({ bin = bin, root = root, pidFile = pidFile, logFile = logFile,
+    args = core.phoneServerArgs({ name = root:match("([^/]+)$"),
+      preCreate = core.config(cfg, "phoneSpawn.preCreate", true) ~= false,
+      capacity = core.config(cfg, "phoneSpawn.capacity", nil) }) })
+  local shell = os.getenv("SHELL")
+  if not shell or shell == "" then shell = "/bin/zsh" end
+  local ok, err = pcall(function()
+    local myTask   -- captured below: the exit callback checks it still owns the record
+    myTask = hs.task.new(shell, function(code) FX.phoneSupervisorExit(root, myTask, code) end, { "-l", "-c", script })
+    if not myTask then error("task create failed") end
+    myTask:setWorkingDirectory(root)
+    rec.task, rec.state = myTask, "starting"   -- RETAINED on the record
+    myTask:start()
+  end)
+  if not ok then
+    rec.task, rec.state = nil, "failed"
+    rec.lastLine = "Shepherd couldn't launch the server: " .. tostring(err)
+    print("[cc-dashboard] ❌ phone spawn: couldn't launch the server in " .. root .. ": " .. tostring(err))
+    return rec
+  end
+  print("[cc-dashboard] 🚀 phone spawn: claude remote-control --spawn " .. core.PHONE.spawn .. " in " .. root .. " (" .. bin .. ")")
+  return rec
+end
+-- The supervisor exited. Whether the server went with it is ps's to say: a shell a reload ended can
+-- leave its server running, and that one must never get a twin.
+function FX.phoneSupervisorExit(root, task, code)
+  local rec = FX.phoneState().recs[root]
+  if not rec or rec.task ~= task then return end
+  rec.task, rec.exited = nil, true
+  print("[cc-dashboard] phone spawn: the supervisor for " .. root .. " exited (" .. tostring(code) .. ") -- checking its server")
+  FX.phoneProbe(true)
+end
+-- SIGTERM to the project's own server through the stop script (core.phoneKillScript); one more after
+-- core.PHONE.resignalAfter if it is still up, never a third.
+function FX.phoneSignal(root, rec)
+  local now = FX.now()
+  if rec.signalledAt and (rec.resignalled or now - rec.signalledAt < core.PHONE.resignalAfter) then return end
+  local script = core.phoneKillScript(rec.pid, rec.lstart)
+  if not script then return end
+  if rec.signalledAt then rec.resignalled = true end
+  rec.signalledAt = now
+  print("[cc-dashboard] 🛑 phone spawn: stopping the server for " .. root .. " (pid " .. tostring(rec.pid) .. ")")
+  pcall(function()
+    local t = FX.taskToFiles("/bin/sh", function(code, _, e)
+      if tonumber(code) ~= 0 then print("[cc-dashboard] ⚠️ phone spawn: the stop script for " .. root .. " said: " .. tostring(e)) end
+    end, { "-c", script })
+    rec.killTask = t   -- retained
+    t:start()
+  end)
+end
+function FX.phoneStop(root)
+  local P = FX.phoneState()
+  local rec = P.recs[root]
+  if not rec then return end
+  if rec.state == "waiting" or rec.state == "failed" then   -- nothing runs
+    P.recs[root] = nil
+    local pf = FX.phoneFile(root, ".pid")
+    if pf then os.remove(pf) end
+    return
+  end
+  local verified = rec.state == "running"
+  rec.state, rec.stopping = "stopping", true
+  -- an unverified one (found after a reload, or still starting) is signalled once ps confirms it
+  if verified and rec.pid then FX.phoneSignal(root, rec) else FX.phoneProbe(true) end
+end
+-- One background ps for every known server's pid (a pid the supervisor wrote is read here first).
+function FX.phoneProbe(force)
+  local P, now = FX.phoneState(), FX.now()
+  if P.probing then
+    if force then P.probeAgain = true end
+    return
+  end
+  if not force and now - (P.probeAt or 0) < core.PHONE.probeEvery then return end
+  P.probeAt = now
+  local pids, seen = {}, {}
+  for root, rec in pairs(P.recs) do
+    if not rec.pid then
+      local f = FX.phoneReadPid(FX.phoneFile(root, ".pid") or "")
+      if f then rec.pid, rec.lstart = f.pid, rec.lstart or f.lstart end
+    end
+    local pid = core.phonePid(rec.pid)
+    if pid and not seen[pid] then seen[pid] = true; pids[#pids + 1] = pid end
+  end
+  if #pids == 0 then FX.phoneOnProbe({}); return end
+  P.probing = true
+  local ok = pcall(function()
+    local t = FX.taskToFiles("/bin/ps", function(_, out)
+      if FX._phone ~= P then return end   -- a reload's state: gone
+      P.probing, P.probeTask = false, nil
+      FX.phoneOnProbe(core.phoneParsePs(out))
+      if P.probeAgain then P.probeAgain = nil; FX.phoneProbe(true) end
+    end, { "-o", "pid=,lstart=,command=", "-p", table.concat(pids, ",") })
+    P.probeTask = t   -- retained
+    t:start()
+  end)
+  if not ok then P.probing = false end
+end
+-- What ps said, for every record: up, still starting, or gone (restart with backoff, stop, adopt).
+function FX.phoneOnProbe(ps)
+  local P, now = FX.phoneState(), FX.now()
+  local on = FX.phoneProjects()
+  local restart = {}
+  for root, rec in pairs(P.recs) do
+    if rec.pid ~= nil and core.phoneAlive(rec, ps) then
+      local p = ps[core.phonePid(rec.pid) or ""]
+      if not rec.lstart and p then rec.lstart = p.lstart; FX.phoneWritePid(root, rec) end
+      rec.exited = nil
+      if not on[root] and rec.state ~= "stopping" then rec.state, rec.stopping = "stopping", true end
+      if rec.state == "starting" or rec.state == "adopting" then
+        rec.state = "running"
+        print("[cc-dashboard] ✅ phone spawn: the server for " .. root .. " is up (pid " .. tostring(rec.pid) .. ")")
+      end
+      if rec.state == "stopping" then FX.phoneSignal(root, rec) end
+    elseif rec.task and not rec.exited then
+      -- the supervisor still runs: the pid isn't written yet, or the server is going and the
+      -- supervisor's exit callback follows
+    elseif rec.state == "starting" or rec.state == "adopting" or rec.state == "running" or rec.state == "stopping" then
+      local pf = FX.phoneFile(root, ".pid")
+      if pf then os.remove(pf) end
+      rec.lastLine = core.phoneLogLine(FX.readTail(FX.phoneFile(root, ".log") or "", 8192) or "") or rec.lastLine
+      local name = root:match("([^/]+)$") or root
+      if rec.stopping or not on[root] then
+        P.recs[root] = nil
+        print("[cc-dashboard] phone spawn: the server for " .. root .. " has stopped")
+      elseif rec.state == "adopting" then
+        print("[cc-dashboard] phone spawn: the server in " .. root .. "'s pid file is gone -- starting a new one")
+        P.recs[root] = nil
+        restart[#restart + 1] = root
+      else
+        core.phoneAfterExit(rec, now)
+        rec.pid, rec.lstart, rec.exited = nil, nil, nil
+        if rec.state == "failed" then
+          print("[cc-dashboard] ❌ phone spawn: the server for " .. root .. " stopped retrying after "
+            .. tostring(rec.failures) .. " exits: " .. tostring(rec.lastLine))
+          FX.alert("📱 " .. name .. ": the phone server stopped retrying after " .. tostring(rec.failures) .. " exits"
+            .. (rec.lastLine and (" (" .. rec.lastLine .. ")") or ""))
+        else
+          print("[cc-dashboard] ⚠️ phone spawn: the server for " .. root .. " exited ("
+            .. tostring(rec.failures) .. " in a row) -- restarting in " .. core.phoneBackoff(rec.failures) .. "s")
+        end
+      end
+    end
+  end
+  for _, root in ipairs(restart) do FX.phoneStart(root) end
+end
+-- The tick: adopt or stop what a reload left, start what's due, probe, stamp each project card's chip.
+function FX.stepPhone(list)
+  local P, now = FX.phoneState(), FX.now()
+  local on = FX.phoneProjects()
+  if not P.scanned then
+    P.scanned = true
+    for _, name in ipairs(FX.readDir(FX.PHONE_DIR)) do
+      if name:match("%.pid$") then
+        local f = FX.phoneReadPid(FX.PHONE_DIR .. "/" .. name)
+        if f and not P.recs[f.root] and FX.phoneFile(f.root, ".pid") == FX.PHONE_DIR .. "/" .. name then
+          P.recs[f.root] = { state = "adopting", pid = f.pid, lstart = f.lstart, startedAt = now, failures = 0 }
+          print("[cc-dashboard] 🔍 phone spawn: found the server for " .. f.root .. " (pid " .. tostring(f.pid) .. ") -- checking it")
+        end
+      end
+    end
+    P.probeAt = 0
+  end
+  for root in pairs(on) do
+    local rec = P.recs[root]
+    if not rec or (rec.state == "waiting" and now >= (tonumber(rec.retryAt) or 0)) then FX.phoneStart(root) end
+  end
+  local off = {}   -- stopped after the walk: a stop can probe, and a probe can change P.recs
+  for root, rec in pairs(P.recs) do
+    if not on[root] and rec.state ~= "stopping" then off[#off + 1] = root end
+  end
+  for _, root in ipairs(off) do FX.phoneStop(root) end
+  FX.phoneProbe(false)
+  for _, it in ipairs(list or {}) do
+    it.phone = nil
+    if not it.remote and type(it.mainRoot) == "string" and it.mainRoot ~= "" then
+      local root = core.normDir(it.mainRoot)
+      if on[root] then it.phone = core.phoneChip(P.recs[root], now) end
+    end
   end
 end
 
@@ -14164,6 +14461,29 @@ local function handleBridgeMsg(msg)
             end })
         end
       end
+      -- 2026-12-07 (phone spawn): the Claude app can start sessions in this project -- a Remote Control
+      -- server Shepherd keeps in its main checkout (FX.stepPhone). Default off; both ways behind a
+      -- confirm, and turning it on says who that lets in.
+      if type(item.mainRoot) == "string" and item.mainRoot ~= "" then
+        local proot = core.normDir(item.mainRoot)
+        local pname = item.stackName or proot:match("([^/]+)$") or proot
+        local isOn = FX.phoneProjects()[proot] == true
+        local chip = isOn and core.phoneChip(FX.phoneState().recs[proot], FX.now()) or nil
+        menu[#menu + 1] = { title = "-" }
+        menu[#menu + 1] = { title = "Phone can start sessions here", checked = isOn, menu = isOn and {
+            { title = (chip and chip.label) or "📱 phone", disabled = true },
+            { title = "Turn off: stop the server (the sessions it started end with it)", fn = function()
+                FX.phoneSetProject(proot, false); refresh()
+              end },
+            { title = "Cancel", fn = function() end },
+          } or {
+            { title = "Turn on: the Claude app can start sessions in " .. pname
+                .. " (anyone signed in to your claude.ai account can)", fn = function()
+                FX.phoneSetProject(proot, true); refresh()
+              end },
+            { title = "Cancel", fn = function() end },
+          } }
+      end
       -- Drain (Feature F): finish the in-flight turn, then close. While working/
       -- waiting, arm the in-memory flag; if already idle/done there's no turn to
       -- finish, so close now. Only shown when drain.enabled.
@@ -14989,6 +15309,10 @@ local HTML = [[
   /* 2026-10-22: the session is out of Remote Control -- a quiet heads-up chip */
   .rcoff-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px;
     border-radius:8px; border:1px solid var(--border); color:var(--muted); cursor:help;
+    white-space:nowrap; vertical-align:middle; }
+  /* 2026-12-07: phone spawn -- the project's Remote Control server, or a session it started; quiet */
+  .phone-b { display:inline-block; font-size:10px; line-height:14px; margin-left:6px; padding:1px 5px;
+    border-radius:8px; border:1px solid var(--border); color:var(--text-2); cursor:help;
     white-space:nowrap; vertical-align:middle; }
   @keyframes spin { to { transform:rotate(360deg); } }
   /* 2026-09-17: .srow (dot + status line) and .badges (risk / PR / background agents) are
@@ -23772,6 +24096,7 @@ local HTML = [[
       b += mainRedBadge(it);   // 2026-10-03: the repo's scheduled main-green check found main red
       b += planBadge(it);      // 2026-12-05: the project's plan -- verified/total stories, and what has drifted
       b += rcOffBadge(it);     // 2026-10-22: the session is out of Remote Control
+      b += phoneBadge(it);     // 2026-12-07: the Claude app can start sessions in this project
       return b ? '<span class="badges">'+b+'</span>' : "";
     }
     // 2026-12-07 (mining round 5 #6): what a linked worktree did since it branched -- "+N −M · K↑"
@@ -23783,6 +24108,19 @@ local HTML = [[
     }
     function diffBadge(it){
       return branchDiffChipHtml(it && it.branchDiff, "bdiff-b");
+    }
+    // 2026-12-07: phone spawn (it.phone, FX.stepPhone / core.phoneChip): this project's Remote Control
+    // server, so the Claude app can start sessions here; a session that server started
+    // (it.phoneSpawned) says so instead -- it has no window on this Mac. The failed chip's tooltip
+    // carries the server's own last log line, so label and tooltip go through esc().
+    function phoneBadge(it){
+      if(!it) return "";
+      if(it.phoneSpawned){
+        return '<span class="phone-b" title="Started from the Claude app by this project\'s Remote Control server. It has no window on this Mac, so Shepherd never types into it: answer it in the app (held approvals and questions still answer here).">📱 from phone</span>';
+      }
+      var ph = it.phone;
+      if(!ph || typeof ph !== "object" || !ph.label) return "";
+      return '<span class="phone-b" title="'+esc(ph.tip || "")+'">'+esc(ph.label)+'</span>';
     }
     // 2026-10-22: out of Remote Control (it.rcOff, FX.stepRemoteControl / core.rcChip): Claude Code's own
     // session file has no bridgeSessionId. Fixed text only. Shepherd types /remote-control itself into a
@@ -24627,7 +24965,11 @@ function refreshList()
       and core.sharedWindowCounts(list) or {}
     FX._sharedWas = FX._sharedWas or {}
     local seen = {}
+    -- 2026-12-07 (phone spawn): a session a project's Remote Control server started is a child of that
+    -- server (its host_window is the server's pid) and has no window here -- core.keystrokeBlocked
+    local phonePids = core.phoneLivePids(FX.phoneState().recs)
     for _, it in ipairs(list) do
+      it.phoneSpawned = (not it.remote and phonePids[tostring(it.host_window or "")]) or nil
       it.sharedWindow = sw[it.key]
       seen[it.key] = true
       if (sw[it.key] ~= nil) ~= (FX._sharedWas[it.key] ~= nil) then
@@ -25520,6 +25862,12 @@ function FX._refreshBody()
   do
     local okrc, errrc = pcall(FX.stepRemoteControl, list, cfg)
     if not okrc then print("[cc-dashboard] ❌ remote-control step failed: " .. tostring(errrc)) end
+  end
+  -- 2026-12-07: phone spawn -- each chosen project's Remote Control server kept, and its card's chip
+  -- (after the stacks: a card's project is its mainRoot)
+  do
+    local okph, errph = pcall(FX.stepPhone, list)
+    if not okph then print("[cc-dashboard] ❌ phone spawn step failed: " .. tostring(errph)) end
   end
   -- Compare tab (2026-10-27): the day's GitHub check when it's due, and a hung gh call ended
   do

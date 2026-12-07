@@ -270,8 +270,11 @@ end
 -- dashboard stamps item.sharedWindow from sharedWindowCounts, or leaves it nil when
 -- keystrokes.refuseSharedWindow is off). Kitty and remote tiles are never blocked here.
 function M.keystrokeBlocked(item)
-  return type(item) == "table" and not item.remote and item.editor ~= "kitty"
-     and (tonumber(item.sharedWindow) or 0) > 1
+  if type(item) ~= "table" or item.remote then return false end
+  -- 2026-12-07 (phone spawn): a session a project's Remote Control server started has no window on
+  -- this Mac; a keystroke meant for it would land in whatever window has its folder open
+  if item.phoneSpawned == true then return true end
+  return item.editor ~= "kitty" and (tonumber(item.sharedWindow) or 0) > 1
 end
 
 -- Perform an action on a session via the injected fx (the only side effects).
@@ -15140,6 +15143,225 @@ function M.redirectedCommand(argv, outFile, errFile)
   local parts = {}
   for _, a in ipairs(argv or {}) do parts[#parts + 1] = shquote(tostring(a)) end
   return table.concat(parts, " ") .. " > " .. shquote(tostring(outFile)) .. " 2> " .. shquote(tostring(errFile))
+end
+
+-- ---- Phone spawn: a Remote Control server per chosen project (2026-12-07, mining round 5 #17) ----
+-- Adam drives sessions from the Claude app with Remote Control but couldn't START one there.
+-- `claude remote-control` (checked in the 2.1.337 the VS Code extension bundles) runs a server in a
+-- folder that takes new sessions from claude.ai and the app. A project Adam turns it on for keeps ONE
+-- such server, owned by Shepherd (FX.stepPhone): restarted with backoff when it exits on its own,
+-- stopped when he turns it off, found again after a reload through its pid file. same-dir, not
+-- worktree (Adam's call, 2026-12-07): worktree mode names and places worktrees itself, outside
+-- .claude/worktrees/<slug>, with no lease and no merge flow, and removes them when it stops.
+M.PHONE = {
+  spawn = "same-dir",
+  probeEvery = 10,      -- seconds between ps checks while any server is known
+  backoffFirst = 5,     -- the first restart; each further exit in a row doubles it...
+  backoffCap = 300,     -- ...up to 5 minutes
+  healthyRun = 600,     -- a run this long starts the count again
+  giveUpAfter = 8,      -- exits in a row with no healthy run: stop retrying until Adam toggles it
+  resignalAfter = 120,  -- a server still up this long after its SIGTERM gets one more
+  logMax = 262144,      -- the log is set aside (.log.1) past this size, at a start
+}
+
+-- The file-name id of a project's server: its folder, then a hash of the whole root (two folders
+-- named "shop" in different places are different projects). nil for anything not an absolute path.
+function M.phoneServerId(root)
+  if type(root) ~= "string" or root:sub(1, 1) ~= "/" then return nil end
+  root = M.normDir(root)
+  if root == "/" then return nil end
+  local base = (root:match("([^/]+)$") or "project"):gsub("[^%w._-]+", "-"):gsub("^[.-]+", "")
+  if base == "" then base = "project" end
+  return base:sub(1, 40) .. "-" .. string.format("%08x", projectHash(root))
+end
+
+-- claude's arguments: remote-control in same-dir mode, named for the project. opts.preCreate = false
+-- (phoneSpawn.preCreate) skips the session Claude pre-creates on start; opts.capacity, a whole number,
+-- caps concurrent sessions (Claude's default is 32).
+function M.phoneServerArgs(opts)
+  opts = type(opts) == "table" and opts or {}
+  local args = { "remote-control", "--spawn", M.PHONE.spawn }
+  if type(opts.name) == "string" and opts.name ~= "" then
+    args[#args + 1] = "--name"; args[#args + 1] = opts.name
+  end
+  if opts.preCreate == false then args[#args + 1] = "--no-create-session-in-dir" end
+  local cap = tonumber(opts.capacity)
+  if cap and cap >= 1 and cap == math.floor(cap) then
+    args[#args + 1] = "--capacity"; args[#args + 1] = string.format("%d", cap)
+  end
+  return args
+end
+
+-- The supervisor's shell script. The server runs in the BACKGROUND of a login shell (Adam's PATH, for
+-- the sessions it starts and their hooks), its output appended to the project's log, its pid written
+-- to the pid file (JSON, through a temp file) before the shell waits on it -- so the shell exits with
+-- the server's own code, and a reload that takes the shell leaves the server running to be found again.
+function M.phoneServerScript(opts)
+  opts = type(opts) == "table" and opts or {}
+  for _, k in ipairs({ "bin", "root", "pidFile", "logFile" }) do
+    if type(opts[k]) ~= "string" or opts[k] == "" then return nil end
+  end
+  local cmd = { shquote(opts.bin) }
+  for _, a in ipairs(opts.args or {}) do cmd[#cmd + 1] = shquote(tostring(a)) end
+  local rootJson = '"' .. opts.root:gsub('[%c"\\]', function(c)
+    if c == '"' then return '\\"' elseif c == "\\" then return "\\\\" end
+    return string.format("\\u%04x", c:byte())
+  end) .. '"'
+  return "cd " .. shquote(opts.root) .. " || exit 97\n"
+    .. table.concat(cmd, " ") .. " >> " .. shquote(opts.logFile) .. " 2>&1 < /dev/null &\n"
+    .. "p=$!\n"
+    .. "printf '{\"pid\":%s,\"root\":%s}\\n' \"$p\" " .. shquote(rootJson) .. " > " .. shquote(opts.pidFile .. ".tmp")
+    .. " && mv -f " .. shquote(opts.pidFile .. ".tmp") .. " " .. shquote(opts.pidFile) .. "\n"
+    .. "wait \"$p\"\n"
+end
+
+-- Seconds before the nth restart in a row: 5, 10, 20 ... capped at 5 minutes.
+function M.phoneBackoff(n)
+  n = math.max(1, math.floor(tonumber(n) or 1))
+  local s = M.PHONE.backoffFirst
+  for _ = 2, n do
+    s = s * 2
+    if s >= M.PHONE.backoffCap then return M.PHONE.backoffCap end
+  end
+  return math.min(s, M.PHONE.backoffCap)
+end
+
+-- A server that exited on its own (Shepherd didn't stop it): wait to restart, or stop retrying after
+-- giveUpAfter exits in a row. A run of healthyRun seconds or more starts the count again. Mutates rec.
+function M.phoneAfterExit(rec, now)
+  if type(rec) ~= "table" then return rec end
+  now = tonumber(now) or 0
+  local ran = now - (tonumber(rec.startedAt) or now)
+  rec.failures = (ran >= M.PHONE.healthyRun) and 1 or ((tonumber(rec.failures) or 0) + 1)
+  if rec.failures >= M.PHONE.giveUpAfter then
+    rec.state, rec.retryAt = "failed", nil
+  else
+    rec.state, rec.retryAt = "waiting", now + M.phoneBackoff(rec.failures)
+  end
+  return rec
+end
+
+local function phoneSpaces(s) return (tostring(s or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")) end
+
+-- A pid as ps prints it ("4242"), from a string or a number -- a JSON decoder can hand back 4242.0,
+-- whose tostring never matches a ps line. nil for anything else.
+function M.phonePid(v)
+  local n = tonumber(v)
+  if not n or n < 1 or n ~= math.floor(n) or n > 2147483647 then return nil end
+  return string.format("%d", n)
+end
+
+-- `ps -o pid=,lstart=,command=` -> { [pid] = { lstart, command } }, lstart's spaces normalised (the
+-- stop script compares it the same way). Lines that don't parse are skipped.
+function M.phoneParsePs(text)
+  local out = {}
+  for line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local pid, lstart, command = line:match("^%s*(%d+)%s+(%S+%s+%S+%s+%S+%s+%S+%s+%S+)%s+(.-)%s*$")
+    if pid then out[pid] = { lstart = phoneSpaces(lstart), command = command } end
+  end
+  return out
+end
+
+-- Is this command line a Remote Control server? The subcommand as its own argument, not a path.
+function M.phoneIsServer(command)
+  return type(command) == "string" and (" " .. command .. " "):find(" remote-control ", 1, true) ~= nil
+end
+
+-- Is rec's server the process ps shows? Same pid, a server's command, and -- once recorded -- the same
+-- start time (a pid reused by another process, even another server, is not Shepherd's).
+function M.phoneAlive(rec, ps)
+  if type(rec) ~= "table" or type(ps) ~= "table" then return false end
+  local pid = M.phonePid(rec.pid)
+  local p = pid and ps[pid]
+  if type(p) ~= "table" or not M.phoneIsServer(p.command) then return false end
+  return rec.lstart == nil or phoneSpaces(rec.lstart) == p.lstart
+end
+
+-- The stop script (D-3: Shepherd signals only its own server). It re-checks right before the signal
+-- that the pid still runs a Remote Control server started at lstart (when known), then SIGTERMs that
+-- one pid; Claude ends the sessions it started itself. nil for a pid that isn't a number.
+function M.phoneKillScript(pid, lstart)
+  pid = M.phonePid(pid)
+  if not pid then return nil end
+  local s = ""
+  if type(lstart) == "string" and lstart ~= "" then
+    s = "[ \"$(ps -o lstart= -p " .. pid .. " | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')\" = "
+      .. shquote(phoneSpaces(lstart)) .. " ] || exit 0\n"
+  end
+  return s .. "case \" $(ps -o command= -p " .. pid .. ") \" in *' remote-control '*) kill -TERM " .. pid .. " ;; esac\n"
+end
+
+-- The card's chip for a project's server: { label, tip }, or nil with no record.
+function M.phoneChip(rec, now)
+  if type(rec) ~= "table" then return nil end
+  now = tonumber(now) or 0
+  local who = " Anyone signed in to your claude.ai account can start Claude sessions in this project's main checkout."
+  local st = rec.state
+  if st == "running" then
+    local since = tonumber(rec.startedAt)
+    return { label = "📱 phone",
+             tip = "The Claude app can start sessions here (claude remote-control --spawn same-dir"
+               .. (rec.pid and (", pid " .. tostring(rec.pid)) or "") .. ")"
+               .. ((since and now > since) and (", up " .. M.fmtDuration(now - since)) or "") .. "." .. who }
+  elseif st == "starting" or st == "adopting" then
+    return { label = "📱 starting…", tip = "Starting this project's Remote Control server." .. who }
+  elseif st == "waiting" then
+    local left = math.max(0, math.floor((tonumber(rec.retryAt) or now) - now))
+    return { label = "📱 restarting in " .. left .. "s",
+             tip = "The Remote Control server exited (" .. tostring(rec.failures or 1) .. " in a row); Shepherd restarts it."
+               .. (rec.lastLine and (" Its last line: " .. rec.lastLine) or "") }
+  elseif st == "failed" then
+    return { label = "📱 phone failed",
+             tip = "The Remote Control server kept exiting, so Shepherd stopped retrying. Turn it off and on in the card's menu to try again."
+               .. (rec.lastLine and (" Its last line: " .. rec.lastLine) or "") }
+  elseif st == "stopping" then
+    return { label = "📱 stopping…", tip = "Stopping this project's Remote Control server; the sessions it started end with it." }
+  end
+  return nil
+end
+
+-- The opt-in list (~/.claude/cc-phone/projects.json, Shepherd's own file): { [root] = true }.
+function M.phoneProjectsParse(text)
+  local set = {}
+  if type(text) ~= "string" or text == "" then return set end
+  local ok, t = pcall(function() return M.json.decode(text) end)
+  if not ok or type(t) ~= "table" or type(t.projects) ~= "table" then return set end
+  for _, r in ipairs(t.projects) do
+    if type(r) == "string" and r:sub(1, 1) == "/" then set[M.normDir(r)] = true end
+  end
+  return set
+end
+function M.phoneProjectsEncode(set)
+  local list = {}
+  for r, on in pairs(set or {}) do if on == true and type(r) == "string" then list[#list + 1] = r end end
+  table.sort(list)
+  return M.json.encode({ v = 1, projects = list }) .. "\n"
+end
+
+-- The server log's last non-empty line, colour codes stripped, capped -- the failed chip's reason.
+function M.phoneLogLine(text)
+  local last
+  for line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    local l = phoneSpaces(line:gsub("\27%[[%d;?]*[%a]", ""):gsub("%c", " "))
+    if l ~= "" then last = l end
+  end
+  if last and #last > 200 then last = last:sub(1, 197) .. "..." end
+  return last
+end
+
+-- The pids of the servers Shepherd keeps: a session whose host_window is one of them was started by
+-- that server and has no window of its own (refreshList stamps it.phoneSpawned). A server still being
+-- re-checked after a reload, or just starting, counts: this only ever blocks keystrokes.
+M.PHONE_LIVE_STATES = { running = true, stopping = true, adopting = true, starting = true }
+function M.phoneLivePids(recs)
+  local out = {}
+  for _, rec in pairs(recs or {}) do
+    if type(rec) == "table" and M.PHONE_LIVE_STATES[rec.state] then
+      local pid = M.phonePid(rec.pid)
+      if pid then out[pid] = true end
+    end
+  end
+  return out
 end
 
 -- Scanner stdout -> deduped list of normalized absolute dirs, capped (a runaway
