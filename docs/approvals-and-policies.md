@@ -293,7 +293,7 @@ does.
   behind the SSH bridge, there is no card to send the question to.
 - **The text.** Claude Code hands the hook the turn's last message (`last_assistant_message`); an
   older one that doesn't is read from the transcript instead.
-- **Switch.** `"stopGuards": { "question": true }` in `~/.claude/cc-config.json`. A fresh install,
+- **Switch.** ⚙ Settings → Approvals → **Stop guards**, or `"stopGuards": { "question": true }` in `~/.claude/cc-config.json`. A fresh install,
   and `make setup` on an older one, turns it on; a config that says nothing leaves it off. The
   ledger records each send-back as `stop_guard` (`guard`, and the question as `detail`).
 
@@ -330,7 +330,7 @@ actually finished, the reminder tells it to carry on.
 - **After a compaction.** A summary can drop how a unit finishes, so with the switch on, a session
   compacted inside a unit's worktree is told the finish steps again (`[Shepherd: finish]`). If a
   merge request is already open, it is told to wait for that answer instead.
-- **Switch.** `"stopGuards": { "unfinished": true }` in `~/.claude/cc-config.json`. It is on in a
+- **Switch.** ⚙ Settings → Approvals → **Stop guards**, or `"stopGuards": { "unfinished": true }` in `~/.claude/cc-config.json`. It is on in a
   fresh install and after `make setup`; off when the config says nothing. The ledger records each
   reminder as `stop_guard` with `guard: "unfinished"`.
 
@@ -361,26 +361,77 @@ carries on.
 - **What it flags.** The merge checker's own rules, ported to the hook: a test file the diff
   deletes; a new `.only`, `.skip`, `xit`, `xdescribe`, `xtest`, `fdescribe`, `@Disabled`,
   `@pytest.mark.skip`, `@unittest.skip`, `t.Skip(`, `#[ignore]` or `ignore: true` in a test file;
-  and a stub in code (`not implemented`, `NotImplementedError`, `todo!()`, `unimplemented!`, a
-  `TODO`/`FIXME` comment: the word right after `//`, `#`, `--` or `/*`, so a path like
-  `"/TODO.md"` doesn't count), never in docs or tests. Up to 8 lines are listed, then a count of
-  the rest (the hook reads at most 30 flags). A test
-  suite checks that the hook and the checker read the same diffs alike
-  (`tests/fixtures/red-flags/`).
+  a test **loosened** rather than switched off (2026-12-07) -- a catch, `except` or `rescue` in a
+  test that throws the error away (`catch (e) {}`, `.catch(() => {})`, `except: pass`), a snapshot
+  changed without its own test changing in the same diff, a timeout or retry count raised or a
+  coverage floor or threshold relaxed in a test, CI or config file, CI told to skip or carry on
+  (`[skip ci]`, `continue-on-error: true`, `allow_failure: true`) or a git hook skipped
+  (`--no-verify`), and a lint or type check switched off (`@ts-ignore`, `eslint-disable`,
+  `# noqa`, `# type: ignore`, `-- luacheck: ignore`, `# shellcheck disable` and the like; the
+  [merge checker](merging-and-batches.md#the-checker-a-read-only-review-of-every-merge-request)
+  lists them all); and a stub in code (`not implemented`, `NotImplementedError`, `todo!()`,
+  `unimplemented!`, a `TODO`/`FIXME` comment: the word right after `//`, `#`, `--` or `/*`, so a
+  path like `"/TODO.md"` doesn't count), never in docs or tests. Up to 8 lines are listed, then a
+  count of the rest (the hook reads at most 30 flags). Two test suites check that the hook and the
+  checker read the same diffs alike (`tests/fixtures/red-flags/`) and the same lines alike
+  (`tests/fixtures/red-flag-lines.tsv`).
 - **Bounded.** The hook reads at most the first 200,000 bytes of the diff (changed lines only), so
   a huge diff can't hold up a turn end. A flag past that point isn't seen here; the merge checker
   still reads it.
 - **Once per commit.** The marker (`~/.claude/cc-guard/<key>.fakeDone`) holds the head sha. A new
   commit that's claimed done is checked again, even for the same lines.
-- **Order.** The question guard goes first, then this check, then the merge reminder: a unit with
-  flagged lines and no merge request hears about the lines first, and about the merge at its next
-  claim.
+- **Order.** The question guard goes first, then this check, then the
+  [open-items check](#open-todo-lines-come-back), then the merge reminder: a unit with flagged lines
+  and no merge request hears about the lines first, and about the merge at its next claim.
 - **When it stays out of the way.** Everything the question guard skips (`stop_hook_active`, plan
   mode, Shepherd's own runs, machines where the panel isn't running), a folder that isn't a git
   checkout, and a repo with neither `main` nor `master`.
-- **Switch.** `"stopGuards": { "fakeDone": true }` in `~/.claude/cc-config.json`. It is on in a
-  fresh install and after `make setup`; off when the config says nothing. The ledger records each
-  send-back as `stop_guard` with `guard: "fakeDone"` and the flag count and first line as `detail`.
+- **Switch.** ⚙ Settings → Approvals → **Stop guards**, or `"stopGuards": { "fakeDone": true }` in
+  `~/.claude/cc-config.json`. It is on in a fresh install and after `make setup`; off when the config
+  says nothing. The ledger records each send-back as `stop_guard` with `guard: "fakeDone"` and the
+  flag count and first line as `detail`.
+
+### Open TODO lines come back
+
+A session that writes its plan into `TODO.md` can report "Done, all green" with some of its own
+lines still `- [ ]`. You then have to work out which items it actually finished. With
+`stopGuards.openItems` on, the Stop hook sends such a turn back **once per commit**, naming them:
+
+```
+[shepherd] You said the work is done, but TODO.md lines you added this session are still open:
+In /Users/you/Programming/shop/TODO.md:
+- [ ] US-012: A declined card keeps the form filled (checkout)
+- [ ] Fix the flaky date test (tests)
+Flip each one to [x] once it is done and its test is green ([~] when only a live run can check it), or finish it first. If a line is meant to stay open, say why in one line and carry on.
+```
+
+- **Only the session's own lines.** Shepherd doesn't compare against the file at the session's
+  start or at the branch point. A gitignored `TODO.md` (this repo's own) has no branch-point copy,
+  the main checkout's branch point is its HEAD, and a worktree entered after the start had no
+  start copy. Both baselines would also hand the session the lines another session appended
+  meanwhile. Instead, it watches the session's own writes. Before each tool call that names a
+  `TODO.md`, Shepherd keeps that file's items: an `Edit`, `Write` or `MultiEdit` of one, or a Bash
+  command with `TODO.md` in it (the cwd's, its checkout's, and any absolute path in the command).
+  Right after the call, the `- [ ]` lines the file didn't hold before go on the session's record
+  (`~/.claude/cc-guard/<key>.todo-added`). An edit that restates an old open line as its anchor
+  doesn't make it the session's, and neither does a line a script appends without naming the file.
+- **Open means `- [ ]`.** A line flipped to `[x]` is done, and so is `[~]` (only a live run can
+  check it). Each line is matched by its text in the file it was written to, so a worktree's
+  `TODO.md` that is gone after its merge has nothing open.
+- **When it fires.** The last message claims the work is done, read as for the
+  [merge reminder](#finished-units-get-a-merge-reminder), and at least one line on the record is
+  still open. Up to 8 are listed, grouped by file, then a count of the rest.
+- **Once per commit.** The marker (`~/.claude/cc-guard/<key>.openItems`) holds the head sha of the
+  session's checkout (`none` outside git). A new commit that's claimed done is checked again.
+- **Order.** After the question guard and the [diff check](#done-is-checked-against-the-diff),
+  before the [merge reminder](#finished-units-get-a-merge-reminder).
+- **When it stays out of the way.** Everything the question guard skips (`stop_hook_active`, plan
+  mode, Shepherd's own runs, machines where the panel isn't running). Lines a session writes while
+  the switch is off are never recorded, so switching it on mid-session counts only what comes after.
+- **Switch.** ⚙ Settings → Approvals → **Stop guards**, or `"stopGuards": { "openItems": true }` in
+  `~/.claude/cc-config.json`. **Off by default**, including in a fresh install. The ledger records
+  each send-back as `stop_guard` with `guard: "openItems"` and the count and first line as
+  `detail`. The record files go with the session.
 
 ### Questions in the tab
 

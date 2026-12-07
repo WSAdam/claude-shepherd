@@ -1,0 +1,64 @@
+diff --git a/tests/__snapshots__/cart.test.js.snap b/tests/__snapshots__/cart.test.js.snap
+index 1111111..2222222 100644
+--- a/tests/__snapshots__/cart.test.js.snap
++++ b/tests/__snapshots__/cart.test.js.snap
+@@ -1,3 +1,3 @@
+ // Jest Snapshot v1
+-exports[`cart totals 1`] = `"3 items, $12.00"`;
++exports[`cart totals 1`] = `"4 items, $15.00"`;
+ exports[`cart count 1`] = `3`;
+diff --git a/src/__snapshots__/view.test.tsx.snap b/src/__snapshots__/view.test.tsx.snap
+index 1111111..2222222 100644
+--- a/src/__snapshots__/view.test.tsx.snap
++++ b/src/__snapshots__/view.test.tsx.snap
+@@ -1 +1 @@
+-exports[`view 1`] = `<div>old</div>`;
++exports[`view 1`] = `<div>new</div>`;
+diff --git a/src/view.test.tsx b/src/view.test.tsx
+index 1111111..2222222 100644
+--- a/src/view.test.tsx
++++ b/src/view.test.tsx
+@@ -3,0 +4 @@
++  it("renders the new label", () => expect(render()).toMatchSnapshot());
+diff --git a/tests/__snapshots__/test_api.ambr b/tests/__snapshots__/test_api.ambr
+index 1111111..2222222 100644
+--- a/tests/__snapshots__/test_api.ambr
++++ b/tests/__snapshots__/test_api.ambr
+@@ -1 +1 @@
+-  'ok'
++  'fine'
+diff --git a/tests/test_api.py b/tests/test_api.py
+index 1111111..2222222 100644
+--- a/tests/test_api.py
++++ b/tests/test_api.py
+@@ -9,0 +10 @@
++def test_fine(snapshot): assert api() == snapshot
+diff --git a/tests/__snapshots__/brand.test.js.snap b/tests/__snapshots__/brand.test.js.snap
+new file mode 100644
+index 0000000..2222222
+--- /dev/null
++++ b/tests/__snapshots__/brand.test.js.snap
+@@ -0,0 +1,2 @@
++// Jest Snapshot v1
++exports[`brand 1`] = `"new"`;
+diff --git a/ui/__snapshots__/old.test.js.snap b/ui/__snapshots__/old.test.js.snap
+deleted file mode 100644
+index 1111111..0000000
+--- a/ui/__snapshots__/old.test.js.snap
++++ /dev/null
+@@ -1,2 +0,0 @@
+-// Jest Snapshot v1
+-exports[`old 1`] = `"gone"`;
+diff --git a/src/__snapshots__/a b.test.js.snap b/src/__snapshots__/a b.test.js.snap
+index 1111111..2222222 100644
+--- a/src/__snapshots__/a b.test.js.snap
++++ b/src/__snapshots__/a b.test.js.snap
+@@ -1 +1 @@
+-exports[`a 1`] = `1`;
++exports[`a 1`] = `2`;
+diff --git a/src/a b.test.js b/src/a b.test.js
+index 1111111..2222222 100644
+--- a/src/a b.test.js
++++ b/src/a b.test.js
+@@ -1 +1,2 @@
++it("a", () => expect(a()).toMatchSnapshot());

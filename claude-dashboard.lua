@@ -16593,6 +16593,13 @@ local HTML = [[
       <label class="s-row"><input type="checkbox" id="s-native-en"> Answer Claude Code's own prompts in Shepherd (permission prompts and plans, on the card)</label>
       <div class="s-help">Off by default. On: while Shepherd is running, the cc-native.sh hook waits beside Claude Code's own permission dialog, so the card's Approve and Deny (with a reason) answer it from Shepherd &mdash; even in a VS Code window shared with other sessions. A plan shows its text and three Approve buttons &mdash; Auto, Accept edits, Ask before edits &mdash; plus Keep planning. The tab's dialog stays up after you answer on the card: ignore it. Answering in the tab still works; the card lets go once the tab has answered. Takes effect on the next prompt; needs the hooks from <code>make setup</code>.</div>
 
+      <div class="s-sec">Stop guards (a turn that ended the wrong way is sent back once)</div>
+      <label class="s-row"><input type="checkbox" id="s-sg-question"> A question asked in prose comes back, to be asked with the question tool</label>
+      <label class="s-row"><input type="checkbox" id="s-sg-fakedone"> "Done" is checked against the diff: a test switched off, deleted or loosened, or a stub</label>
+      <label class="s-row"><input type="checkbox" id="s-sg-openitems"> "Done" while TODO.md lines the session added are still open comes back, naming them</label>
+      <label class="s-row"><input type="checkbox" id="s-sg-unfinished"> A unit that says done but never asked to merge is reminded how</label>
+      <div class="s-help">Each guard reads how a turn ended and, when it shouldn't have ended that way, sends it back once (once per commit for the last three) with the reason, through the session's own Stop hook &mdash; never by typing. They stand down in plan mode, in Shepherd's own runs and where Shepherd isn't running. A fresh install turns on all but the open-items check. Takes effect at the next turn end; the open-items check counts only the lines a session writes while it is on. Needs the hooks from <code>make setup</code>.</div>
+
       <div class="s-sec">Approval gate (advanced)</div>
       <label class="s-row"><input type="checkbox" id="s-gate"> Arm the approval gate (route permission prompts to this panel)</label>
       <div class="s-help">The mechanism behind Headless approvals. Leave the policies below OFF for "approve everything by hand, headlessly." Turn a policy on only to let some requests auto-decide without you.</div>
@@ -19223,6 +19230,11 @@ local HTML = [[
       ck("s-drain-en",   cv(cfg,"drain.enabled",false));
       ck("s-ask-en",     cv(cfg,"ask.enabled",true));    // must match cc-ask.sh's default
       ck("s-native-en",  cv(cfg,"native.enabled",false));   // must match cc-native.sh's default (off, 2026-11-19)
+      // 2026-12-07: the Stop guards, each off when the config says nothing (cc_stop_guard's default)
+      ck("s-sg-question", cv(cfg,"stopGuards.question",false));
+      ck("s-sg-fakedone", cv(cfg,"stopGuards.fakeDone",false));
+      ck("s-sg-openitems", cv(cfg,"stopGuards.openItems",false));
+      ck("s-sg-unfinished", cv(cfg,"stopGuards.unfinished",false));
       ck("s-resp-en",    cv(cfg,"respawn.enabled",false));
       ck("s-resp-auto",  cv(cfg,"respawn.auto.enabled",false));
       val("s-resp-max",  cv(cfg,"respawn.auto.maxRetries",3));
@@ -19329,6 +19341,9 @@ local HTML = [[
         ask: { enabled: ck("s-ask-en") },
         // 2026-11-19: native carries NO waitSeconds key: SETTINGS_KEEP_SUBKEYS preserves a hand-edited one.
         native: { enabled: ck("s-native-en") },
+        // 2026-12-07: every Stop guard's switch (SETTINGS_KEEP_SUBKEYS.stopGuards keeps one a form leaves out)
+        stopGuards: { question: ck("s-sg-question"), fakeDone: ck("s-sg-fakedone"),
+                      openItems: ck("s-sg-openitems"), unfinished: ck("s-sg-unfinished") },
         respawn: { enabled: ck("s-resp-en"),
                    auto: { enabled: ck("s-resp-auto"), maxRetries: num("s-resp-max",3),
                            staleSeconds: num("s-resp-stale",600) } },

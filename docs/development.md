@@ -51,7 +51,7 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
   commit on `main` and, if you asked, the repo, checking the name is free before anything is made.
 - [cc-commits.sh](../cc-commits.sh) counts commits for the footer, and
   [cc-scrub.js](../cc-scrub.js) scrubs a transcript window for a captured scenario.
-- [cc-lib.sh](../cc-lib.sh) holds the helpers the hooks share, the three Stop guards among them.
+- [cc-lib.sh](../cc-lib.sh) holds the helpers the hooks share, the four Stop guards among them.
 - [cc-core.lua](../cc-core.lua) is the pure logic: parsing, sorting, staleness, action selection,
   spawn specs, the ledger, insights, policies, merge and batch decisions. It has **no `hs.*`
   calls** and is unit-tested directly in plain `lua`.

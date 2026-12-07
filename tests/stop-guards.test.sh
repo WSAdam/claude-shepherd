@@ -407,9 +407,11 @@ US=$'\037'
 lua_flags() { lua - "$ROOT/cc-core.lua" "$1" <<'LUA'
 local core = dofile(arg[1])
 local fh = io.open(arg[2], "rb"); local diff = fh:read("a"); fh:close()
-local keep = { testDeleted = true, skipOnly = true, stub = true }
+-- 2026-12-07: every kind but the checker's own two (markers, testChanged), so a kind added to
+-- core.diffRedFlags must be added to the port too (mining round 5 added five)
+local own = { markers = true, testChanged = true }
 for _, f in ipairs(core.diffRedFlags(diff).flags) do
-  if keep[f.kind] then
+  if not own[f.kind] then
     io.write(f.kind, "\31", f.file, "\31", tostring(f.count))
     for i = 1, 3 do io.write("\31", f.samples[i] or "") end
     io.write("\n")
@@ -420,9 +422,9 @@ LUA
 lua_lines() { lua - "$ROOT/cc-core.lua" "$1" <<'LUA'
 local core = dofile(arg[1])
 local fh = io.open(arg[2], "rb"); local diff = fh:read("a"); fh:close()
-local keep = { testDeleted = true, skipOnly = true, stub = true }
+local own = { markers = true, testChanged = true }
 for _, f in ipairs(core.diffRedFlags(diff).flags) do
-  if keep[f.kind] then io.write(core.redFlagLine(f), "\n") end
+  if not own[f.kind] then io.write(core.redFlagLine(f), "\n") end
 end
 LUA
 }

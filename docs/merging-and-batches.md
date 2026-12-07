@@ -345,6 +345,15 @@ The gate proves the suite is green, and the claim check reads the summary. The c
    - a test file the diff deletes, or lines it removes from a test that stays (a test file that
      only gains lines is normal);
    - a new `.only`, `.skip`, `xit`, `fdescribe`, `@Disabled`, `ignore: true` and the like in a test;
+   - a test **loosened** rather than deleted (2026-12-07): a catch, `except` or `rescue` in a test
+     that throws the error away; a snapshot changed or deleted with no change to its own test; a
+     timeout or retry count raised, or a coverage floor or threshold relaxed, in a test, CI or
+     config file (the review shows old -> new); CI told to skip or carry on (`[skip ci]`,
+     `continue-on-error: true`, `allow_failure: true`) or a hook skipped (`--no-verify`); a lint or
+     type check switched off (`@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `deno-lint-ignore`,
+     `# type: ignore`, `# noqa`, `# pylint: disable`, `-- luacheck: ignore`, `# shellcheck disable`,
+     `//nolint`, `rubocop:disable`, `istanbul ignore`, `c8 ignore`, `pragma: no cover`) -- never in
+     Markdown;
    - stubs in code: `not implemented`, `todo!()`, a `TODO`/`FIXME` comment (never in Markdown).
 
    The flags show in the review straight away, and still show if the model never answers. The

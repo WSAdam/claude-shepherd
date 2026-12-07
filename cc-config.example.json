@@ -148,9 +148,10 @@
   },
 
   "stopGuards": {
-    "_comment": "The three Stop guards (off when absent; a fresh install turns all three on). Each sends a turn back ONCE through the session's own Stop hook, never by typing, and stands down while the session is held, in plan mode or in Shepherd's own runs. question: a turn that ends asking Adam in prose is told to ask with AskUserQuestion, so it reaches his card. fakeDone: a 'done' over a new .only/.skip, a deleted test or a stub in code is sent back with the lines, once per head sha. unfinished: a worktree unit that says done with commits ahead of main and no merge request is reminded to ExitWorktree and run cc-merge.sh request, once per head sha.",
+    "_comment": "The four Stop guards (off when absent; a fresh install turns question, fakeDone and unfinished on, openItems stays off). Settings has a switch for each. Each sends a turn back ONCE through the session's own Stop hook, never by typing, and stands down while the session is held, in plan mode or in Shepherd's own runs. question: a turn that ends asking Adam in prose is told to ask with AskUserQuestion, so it reaches his card. fakeDone: a 'done' over a new .only/.skip, a deleted test, a loosened one (a check suppressed, CI bypassed, a timeout or threshold relaxed, an error swallowed, a snapshot rewritten without its test) or a stub in code is sent back with the lines, once per head sha. openItems: a 'done' while TODO.md lines this session added are still open is sent back naming them, once per head sha. unfinished: a worktree unit that says done with commits ahead of main and no merge request is reminded to ExitWorktree and run cc-merge.sh request, once per head sha.",
     "question": false,
     "fakeDone": false,
+    "openItems": false,
     "unfinished": false
   },
 

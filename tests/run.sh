@@ -391,6 +391,12 @@ echo ""
 echo "== bash: Stop guards -- a turn that ends asking Adam in prose is sent back once, to ask with AskUserQuestion (cc-status.sh) =="
 bash "$DIR/stop-guards.test.sh" || fail=1
 echo ""
+echo "== bash: a loosened test is a red flag too, and a turn that says done over TODO.md lines it added and left open is sent back once (cc-status.sh, red-flag-lines.tsv) =="
+bash "$DIR/guard-flags.test.sh" || fail=1
+echo ""
+echo "== lua: the merge checker's scan catches a loosened test -- suppressions, CI bypasses, raised timeouts, swallowed errors, snapshots without their test (red-flag-lines.tsv); the open-items switch =="
+lua "$DIR/guard-flags.test.lua" || fail=1
+echo ""
 echo "== lua: the session mailbox -- sent whole, typed only where typing is allowed, else waiting (behavioral, stubbed hs + kitty) =="
 HOME="$(mktemp -d)" lua "$DIR/mailbox.test.lua" || fail=1
 echo ""

@@ -170,9 +170,14 @@ case "$EVENT" in
     if [ "$EVENT" = "pretooluse" ]; then
       TOOL_NAME="$(cc_get "$INPUT" '.tool_name')"
       TOOL_SET="1"
+      # 2026-12-07 (stopGuards.openItems): which TODO.md lines this session writes is read by keeping
+      # each TODO.md a tool call names before it runs and diffing it after. The pattern test first:
+      # almost no call names a TODO.md, and it costs no jq.
+      case "$INPUT" in *TODO.md*) cc_todo_before "$KEY" "$INPUT" "$CWD" ;; esac
     else
       HELD="$(cc_read_field "$KEY" '.tool_use_id')"
       if [ -z "$HELD" ] || [ "$HELD" = "$TOOL_ID" ]; then TOOL_CLEAR="1"; fi
+      cc_todo_after "$KEY" "$TOOL_ID"   # pure bash unless cc_todo_before kept a snapshot for this call
     fi
     # AskUserQuestion carries the multiple-choice questions in tool_input; capture
     # them so the panel can render the options (the session is now waiting on you).

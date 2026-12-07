@@ -114,7 +114,7 @@ the fleet idle alert; every other automatic behaviour here waits for its switch.
 - [**Ready to merge**](docs/merging-and-batches.md#ready-to-merge): a finished unit asks to merge;
   review its commits, diff and tests, and **Merge** rebases, tests and fast-forwards main.
 - [**Finished units get a merge reminder**](docs/approvals-and-policies.md#finished-units-get-a-merge-reminder): a unit that says "done" but never asks to merge is sent back once per commit.
-- [**"Done" is checked against the diff**](docs/approvals-and-policies.md#done-is-checked-against-the-diff): a "done" over a new `.only`/`.skip`, a deleted test or a stub is sent back with the lines.
+- [**"Done" is checked against the diff**](docs/approvals-and-policies.md#done-is-checked-against-the-diff): a "done" over a new `.only`/`.skip`, a deleted or loosened test or a stub is sent back with the lines; [**Open TODO lines come back**](docs/approvals-and-policies.md#open-todo-lines-come-back) (off by default) does the same for TODO.md lines the session added and left open.
 - [**Merge gates**](docs/merging-and-batches.md#merge-gates-shepherd-runs-the-tests-itself): Shepherd runs the suite itself, before the merge and on main after it; [**Gate blame**](docs/merging-and-batches.md#gate-blame-which-failures-were-already-on-main) splits a red gate's failures into main's and the branch's.
 - [**Merge checker**](docs/merging-and-batches.md#the-checker-a-read-only-review-of-every-merge-request):
   every merge request gets red flags from the diff and a read-only Sonnet review; a batch unit
@@ -272,7 +272,7 @@ Full detail: [docs/approvals-and-policies.md](docs/approvals-and-policies.md#the
 | [Install](docs/install.md) | Install, upgrade, uninstall, what the installer changes, the tab bridge, the Dock launcher |
 | [Fleet](docs/fleet.md) | Statuses, grey cards, project cards, Instances, leases, the detail panel and its tabs, search, groups, My List, Run selected |
 | [Controls](docs/controls.md) | Clicks and menus, detail-panel buttons, shared windows, spawning, hotkeys, Stream Deck, awake and lock |
-| [Approvals and policies](docs/approvals-and-policies.md) | The safety model, the gate, always-ask commands, the worktree fence, policies, questions, the three Stop guards |
+| [Approvals and policies](docs/approvals-and-policies.md) | The safety model, the gate, always-ask commands, the worktree fence, policies, questions, the four Stop guards |
 | [Merging and batches](docs/merging-and-batches.md) | Worktree tabs, ready to merge, gates, gate blame, the main-green check, the checker, red-first, receipts, batches, brief pre-flight, grant grading, the overlap radar, main moved, the demo, the tab bridge |
 | [Automation](docs/automation.md) | When automation types, dry run, respawn, notes, the mailbox, tickets, the coach, the fleet idle alert |
 | [Usage and cost](docs/usage-and-cost.md) | Context bars, plan usage, cost, commits, where the time went, the audit ledger and its views, past sessions and Resume |

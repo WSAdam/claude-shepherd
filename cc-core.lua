@@ -4482,7 +4482,10 @@ M.CHECKER_TIMEOUT = 600          -- seconds, when verify.timeoutSeconds doesn't 
 M.CHECKER_BUDGET_USD = 1         -- per run, when verify.maxBudgetUsd doesn't say
 M.CHECKER_MAX_TURNS = 30
 M.CHECKER_VERDICTS = { pass = true, fail = true, couldntRun = true }
-local CHECKER_FLAG_ORDER = { markers = 1, testDeleted = 2, testChanged = 3, skipOnly = 4, stub = 5 }
+-- 2026-12-07 (mining round 5): what weakens a test comes before a stub. KEEP IN SYNC with ORDER in
+-- CC_RED_FLAGS_AWK (cc-lib.sh).
+local CHECKER_FLAG_ORDER = { markers = 1, testDeleted = 2, testChanged = 3, skipOnly = 4, swallowed = 5, snapshot = 6,
+                             loosened = 7, ciBypass = 8, suppress = 9, stub = 10 }
 
 -- Trim by bytes (no backtracking pattern over text that may be long).
 local function checkerTrim(s)
@@ -4516,6 +4519,127 @@ local function checkerCommentWord(l, word)
     if after:sub(1, 1) ~= "/" and not after:find("^%.[%w_]") then return true end
     from = s + 1
   end
+end
+
+-- ---- A loosened test (2026-12-07, mining round 5) ----
+-- Adam's rule: never delete, skip, or LOOSEN a test to get green. A test can keep running and prove
+-- less. Each rule below has its awk twin in CC_RED_FLAGS_AWK (cc-lib.sh): KEEP IN SYNC --
+-- tests/fixtures/red-flag-lines.tsv holds both to the same answers (tests/guard-flags.test.lua and
+-- tests/guard-flags.test.sh), and every tests/fixtures/red-flags/*.diff to the same flags.
+-- suppress: a lint or type check switched off, in any file but docs. Written so that none of these
+-- patterns matches its own source line.
+local CHECKER_SUPPRESS_PATTERNS = {
+  "@ts%-ignore", "@ts%-expect%-error", "@ts%-nocheck", "eslint%-disable", "deno%-lint%-ignore", "biome%-ignore",
+  "#%s*type:%s*ignore", "#%s*noqa%f[^%w_]", "#%s*pylint:%s*disable", "%-%-%s*luacheck:%s*ignore",
+  "%-%-%s*luacheck:%s*push%s+ignore", "#%s*shellcheck%s+disable", "//%s*nolint%f[^%w_]", "rubocop:%s*disable",
+  "istanbul%s+ignore", "%f[%w_]c8%s+ignore", "pragma:%s*no%s+cover",
+}
+-- ciBypass: CI told to skip a commit or carry on past a failure, or a git hook skipped (read lower-cased).
+local CHECKER_CI_PATTERNS = {
+  "%[skip ci%]", "%[ci skip%]", "%[no ci%]", "%[skip actions%]", "continue%-on%-error:%s*true",
+  "%-%-no%-verify%f[^%w_%-]", "allow_failure:%s*true",
+}
+-- swallowed: in a test, a catch / except / rescue that throws the error away. One line, or a header
+-- whose very next added line closes it empty.
+local CHECKER_SWALLOW_PATTERNS = {
+  "%f[%w_]catch%s*{%s*}", "%f[%w_]catch%s*%([^()]*%)%s*{%s*}",
+  "%f[%w_]catch%s*{%s*/%*[^*]*%*/%s*}", "%f[%w_]catch%s*%([^()]*%)%s*{%s*/%*[^*]*%*/%s*}",
+  "%f[%w_]rescue%s+nil%f[^%w_]", "^except[^:]*:%s*pass%f[^%w_]",
+}
+for _, param in ipairs({ "%([%w_,%s]*%)", "[%w_]+" }) do
+  for _, body in ipairs({ "{%s*}", "null", "undefined" }) do
+    CHECKER_SWALLOW_PATTERNS[#CHECKER_SWALLOW_PATTERNS + 1] = "%.catch%(%s*" .. param .. "%s*=>%s*" .. body .. "%s*%)"
+  end
+end
+local CHECKER_CATCH_OPEN = { "%f[%w_]catch%s*{$", "%f[%w_]catch%s*%([^()]*%)%s*{$" }
+-- t: the added line, trimmed; prev: the added line right before it, trimmed (nil after any other line)
+local function checkerSwallowLine(t, prev)
+  -- (plain finds first: the scan runs on the panel's thread, and every pattern needs one of these)
+  if t:find("catch", 1, true) or t:find("rescue", 1, true) or t:find("except", 1, true) then
+    for _, p in ipairs(CHECKER_SWALLOW_PATTERNS) do
+      if t:find(p) then return true end
+    end
+  end
+  if not prev then return false end
+  if t == "}" or t == "};" then
+    for _, p in ipairs(CHECKER_CATCH_OPEN) do
+      if prev:find(p) then return true end
+    end
+  end
+  return (t == "pass" or t == "...") and prev:find("^except[^:]*:$") ~= nil
+end
+-- loosened: a removed line and the added line paired with it are the same but for their numbers, on
+-- a line that names a limit: a timeout or retry count that rose, a coverage floor that fell, or a
+-- threshold that moved either way (bigger is looser for some, smaller for others). Only in a test,
+-- CI or config file.
+local LOOSE_UP = { "timeout", "retries", "retry", "attempts", "tolerance", "epsilon", "slack", "maxwarnings",
+                   "max_warnings", "max-warnings", "maxdiff" }
+local LOOSE_DOWN = { "coverage", "fail_under", "fail-under", "failunder", "minimum" }
+local LOOSE_EITHER = { "threshold" }
+local function anyPlain(s, words)
+  for _, w in ipairs(words) do
+    if s:find(w, 1, true) then return true end
+  end
+  return false
+end
+-- The numbers in s, and s with each one replaced by "#".
+local function checkerNumbers(s)
+  local nums, parts, i = {}, {}, 1
+  while true do
+    local a, b = s:find("%d+%.?%d*", i)
+    if not a then parts[#parts + 1] = s:sub(i); break end
+    parts[#parts + 1] = s:sub(i, a - 1) .. "#"
+    nums[#nums + 1] = tonumber(s:sub(a, b)) or 0
+    i = b + 1
+  end
+  return nums, table.concat(parts)
+end
+local function checkerLoosened(old, new)
+  local l = new:lower()
+  local up, down, either = anyPlain(l, LOOSE_UP), anyPlain(l, LOOSE_DOWN), anyPlain(l, LOOSE_EITHER)
+  if not (up or down or either) then return false end
+  local on, oskel = checkerNumbers(old)
+  local nn, nskel = checkerNumbers(new)
+  if #on == 0 or #on ~= #nn or oskel ~= nskel then return false end
+  local rose, fell = false, false
+  for k = 1, #on do
+    if nn[k] > on[k] then rose = true elseif nn[k] < on[k] then fell = true end
+  end
+  return (up and rose) or (down and fell) or (either and (rose or fell))
+end
+local CHECKER_CI_FILES = { [".gitlab-ci.yml"] = true, [".travis.yml"] = true, jenkinsfile = true,
+                           ["azure-pipelines.yml"] = true, ["bitbucket-pipelines.yml"] = true }
+local function checkerCiPath(path)
+  local p = path:lower()
+  if CHECKER_CI_FILES[p:match("([^/]+)$") or p] then return true end
+  local padded = "/" .. p
+  return padded:find("/.github/workflows/", 1, true) ~= nil or padded:find("/.circleci/", 1, true) ~= nil
+    or padded:find("/.buildkite/", 1, true) ~= nil
+end
+local CHECKER_CONFIG_FILES = { ["package.json"] = true, ["deno.json"] = true, ["deno.jsonc"] = true, ["pytest.ini"] = true,
+  ["setup.cfg"] = true, ["tox.ini"] = true, ["pyproject.toml"] = true, [".coveragerc"] = true, ["codecov.yml"] = true,
+  ["codecov.yaml"] = true, makefile = true, [".luacheckrc"] = true, [".busted"] = true }
+local function checkerConfigPath(path)
+  local base = (path:match("([^/]+)$") or path):lower()
+  if CHECKER_CONFIG_FILES[base] then return true end
+  return base:find("%.config%.%w+$") ~= nil or base:find("^karma%.conf%.") ~= nil or base:find("^%.nycrc") ~= nil
+    or base:find("^%.c8rc") ~= nil or base:find("^%.mocharc") ~= nil
+end
+-- snapshot: the test a snapshot file belongs to -- its path without the last __snapshots__/ folder
+-- and without .snap or .ambr (Jest/Vitest/Deno's x.test.js.snap, syrupy's test_x.ambr) -- or nil
+-- when the path is no snapshot.
+local function checkerSnapshotOwner(path)
+  local padded = "/" .. path
+  local at, from = nil, 1
+  while true do
+    local s = padded:find("/__snapshots__/", from, true)
+    if not s then break end
+    at, from = s, s + 1
+  end
+  if not at and path:sub(-5) ~= ".snap" then return nil end
+  local t = at and (padded:sub(2, at) .. padded:sub(at + 15)) or path
+  if t:sub(-5) == ".snap" or t:sub(-5) == ".ambr" then t = t:sub(1, -6) end
+  return t
 end
 
 -- A stub: "not implemented" in any spelling, Rust's placeholders, or a TODO/FIXME comment.
@@ -4553,22 +4677,33 @@ end
 --   testDeleted  a test path the diff deletes
 --   testChanged  lines removed from a test path that stays (only additions are normal)
 --   skipOnly     a new .only / .skip / xit / @Disabled ... in a test path
+--   swallowed    a new catch / except / rescue in a test path that throws the error away
+--   snapshot     a snapshot file changed or deleted with no change to its own test in the diff
+--   loosened     a timeout raised or a threshold loosened, in a test, CI or config path
+--   ciBypass     CI told to skip or carry on past a failure, or a git hook skipped -- never in docs
+--   suppress     a lint or type check switched off -- in code or tests, never in docs
 --   stub         "not implemented", todo!(), a TODO/FIXME comment -- in code, never in docs
+-- (2026-12-07, mining round 5: swallowed, snapshot, loosened, ciBypass and suppress catch a test
+-- loosened rather than deleted or skipped.)
 function M.diffRedFlags(diff)
   diff = type(diff) == "string" and diff or ""
   local out, cur, header = {}, nil, false
+  local paths, stems, snaps = {}, {}, {}
   local function bump(bucket, sample)
     bucket.n = bucket.n + 1
     if #bucket.samples < 3 then bucket.samples[#bucket.samples + 1] = capChars(checkerTrim(sample), 160) end
   end
+  local function newBucket() return { n = 0, samples = {} } end
   local function newFile(path)
-    return { path = path, deleted = false, new = false, markers = { n = 0, samples = {} },
-             removed = { n = 0, samples = {} }, skip = { n = 0, samples = {} }, stub = { n = 0, samples = {} } }
+    return { path = path, deleted = false, new = false, markers = newBucket(), removed = newBucket(),
+             skip = newBucket(), stub = newBucket(), swallow = newBucket(), loose = newBucket(), ci = newBucket(),
+             suppress = newBucket(), changed = 0, rem = {}, added = 0, prev = nil }
   end
   local function classify(f)
     f.isTest = M.isTestPath(f.path)
     local ext = (f.path:match("%.(%w+)$") or ""):lower()
     f.isDoc = CHECKER_DOC_EXT[ext] == true
+    f.limits = f.isTest or checkerCiPath(f.path) or checkerConfigPath(f.path)
   end
   local function emit(kind, f, bucket)
     out[#out + 1] = { kind = kind, file = f.path, count = bucket.n, samples = bucket.samples }
@@ -4576,13 +4711,26 @@ function M.diffRedFlags(diff)
   local function close()
     if not cur then return end
     if cur.isTest == nil then classify(cur) end
+    paths[cur.path] = true
+    local stem = cur.path:match("^(.*)%.[^./]+$")
+    if stem then stems[stem] = true end
     if cur.markers.n > 0 then emit("markers", cur, cur.markers) end
     if cur.isTest and cur.deleted then emit("testDeleted", cur, cur.removed)
     elseif cur.isTest and not cur.new and cur.removed.n > 0 then emit("testChanged", cur, cur.removed) end
     if cur.skip.n > 0 then emit("skipOnly", cur, cur.skip) end
+    if cur.swallow.n > 0 then emit("swallowed", cur, cur.swallow) end
+    if cur.loose.n > 0 then emit("loosened", cur, cur.loose) end
+    if cur.ci.n > 0 then emit("ciBypass", cur, cur.ci) end
+    if cur.suppress.n > 0 then emit("suppress", cur, cur.suppress) end
     if cur.stub.n > 0 then emit("stub", cur, cur.stub) end
+    local owner = checkerSnapshotOwner(cur.path)
+    if owner and not cur.new and (cur.deleted or cur.changed > 0) then
+      snaps[#snaps + 1] = { path = cur.path, owner = owner, count = cur.changed }
+    end
     cur = nil
   end
+  -- a removed run followed by an added run: the k-th added line pairs with the k-th removed one
+  local function resetPairs(f) f.rem, f.added, f.prev = {}, 0, nil end
   local i, n = 1, #diff
   while i <= n do
     local j = diff:find("\n", i, true)
@@ -4596,28 +4744,69 @@ function M.diffRedFlags(diff)
       elseif line:sub(1, 13) == "new file mode" then cur.new = true
       elseif line:sub(1, 6) == "+++ b/" then cur.path = line:sub(7)
       elseif line:sub(1, 2) == "@@" then header = false; classify(cur) end
-    elseif cur and line:sub(1, 2) ~= "@@" then
+    elseif cur and line:sub(1, 2) == "@@" then
+      resetPairs(cur)
+    elseif cur then
       local c, content = line:sub(1, 1), line:sub(2)
       if c == "+" then
+        cur.changed = cur.changed + 1
+        cur.added = cur.added + 1
+        local trimmed = checkerTrim(content)
         if content:sub(1, 8) == "<<<<<<< " or content:sub(1, 8) == ">>>>>>> " or content == "=======" then
           bump(cur.markers, content)
-        elseif cur.isTest then
-          for _, p in ipairs(CHECKER_SKIP_PATTERNS) do
-            if content:find(p) then bump(cur.skip, content); break end
+        else
+          if cur.isTest then
+            for _, p in ipairs(CHECKER_SKIP_PATTERNS) do
+              if content:find(p) then bump(cur.skip, content); break end
+            end
+            if checkerSwallowLine(trimmed, cur.prev) then bump(cur.swallow, content) end
+          elseif not cur.isDoc and checkerStubLine(content) then
+            bump(cur.stub, content)
           end
-        elseif not cur.isDoc and checkerStubLine(content) then
-          bump(cur.stub, content)
+          if not cur.isDoc then
+            -- (plain finds first, each a word every pattern behind it needs: the panel's thread)
+            if content:find("ignore", 1, true) or content:find("disable", 1, true) or content:find("noqa", 1, true)
+               or content:find("nocheck", 1, true) or content:find("nolint", 1, true)
+               or content:find("expect-error", 1, true) or content:find("cover", 1, true) then
+              for _, p in ipairs(CHECKER_SUPPRESS_PATTERNS) do
+                if content:find(p) then bump(cur.suppress, content); break end
+              end
+            end
+            local lower = content:lower()
+            if lower:find("[", 1, true) or lower:find("continue-on-error", 1, true) or lower:find("--no-verify", 1, true)
+               or lower:find("allow_failure", 1, true) then
+              for _, p in ipairs(CHECKER_CI_PATTERNS) do
+                if lower:find(p) then bump(cur.ci, content); break end
+              end
+            end
+          end
+          local old = cur.rem[cur.added]
+          if cur.limits and old and checkerLoosened(old, content) then
+            bump(cur.loose, checkerTrim(old) .. " -> " .. trimmed)
+          end
         end
-      elseif c == "-" and cur.isTest then
-        bump(cur.removed, content)
+        cur.prev = trimmed
+      elseif c == "-" then
+        cur.changed = cur.changed + 1
+        if cur.added > 0 then resetPairs(cur) end
+        cur.rem[#cur.rem + 1] = content
+        cur.prev = nil
+        if cur.isTest then bump(cur.removed, content) end
+      else
+        resetPairs(cur)
       end
     end
     if not j then break end
     i = j + 1
   end
   close()
+  for _, s in ipairs(snaps) do
+    if not paths[s.owner] and not stems[s.owner] then
+      out[#out + 1] = { kind = "snapshot", file = s.path, count = s.count, samples = {} }
+    end
+  end
   table.sort(out, function(a, b)
-    local ka, kb = CHECKER_FLAG_ORDER[a.kind] or 9, CHECKER_FLAG_ORDER[b.kind] or 9
+    local ka, kb = CHECKER_FLAG_ORDER[a.kind] or 99, CHECKER_FLAG_ORDER[b.kind] or 99
     if ka ~= kb then return ka < kb end
     return a.file < b.file
   end)
@@ -4634,6 +4823,11 @@ function M.redFlagLine(f)
   if f.kind == "testDeleted" then return "test deleted: " .. file .. ((n > 0) and (" (" .. n .. " line(s))") or "") end
   if f.kind == "testChanged" then return "test changed: " .. n .. " line(s) removed from " .. file end
   if f.kind == "skipOnly" then return "new skip/only in " .. file .. (s and (": " .. s) or "") end
+  if f.kind == "swallowed" then return "error swallowed in test " .. file .. (s and (": " .. s) or "") end
+  if f.kind == "snapshot" then return "snapshot changed without its test: " .. file .. " (" .. n .. " line(s))" end
+  if f.kind == "loosened" then return "timeout raised or threshold loosened in " .. file .. (s and (": " .. s) or "") end
+  if f.kind == "ciBypass" then return "CI bypass in " .. file .. (s and (": " .. s) or "") end
+  if f.kind == "suppress" then return "lint/type check switched off in " .. file .. (s and (": " .. s) or "") end
   if f.kind == "stub" then return "stub in " .. file .. (s and (": " .. s) or "") end
   return tostring(f.kind) .. ": " .. file
 end
@@ -5141,7 +5335,10 @@ function M.checkerPrompt(t, flags)
       for i = 2, #(f.samples or {}) do add("    " .. tostring(f.samples[i])) end
     end
   else
-    add("Shepherd's own scan of the diff found no red flags (conflict markers, deleted or weakened tests, new skip/only, stubs).")
+    -- 2026-12-07 (mining round 5): it reads a loosened test too
+    add("Shepherd's own scan of the diff found no red flags (conflict markers, deleted or weakened tests, new skip/only, "
+      .. "lint/type suppressions, CI bypasses, raised timeouts or loosened thresholds, swallowed errors in tests, "
+      .. "snapshots changed without their test, stubs).")
   end
   -- 2026-12-07 (mining round 5): the plan's story checks this branch adds or ticks (M.checkerStoryChecks)
   local sc = type(t.stories) == "table" and type(t.stories.checks) == "table" and #t.stories.checks > 0 and t.stories or nil
@@ -5160,7 +5357,7 @@ function M.checkerPrompt(t, flags)
       .. "You verify nothing: only Adam's own click in My List does.")
   end
   add("")
-  add("Look for: correctness bugs the change introduces; tests weakened, skipped or deleted to get green; conflict markers; "
+  add("Look for: correctness bugs the change introduces; tests weakened, skipped, loosened or deleted to get green; conflict markers; "
     .. "stubs or placeholder code presented as finished; the summary claiming something the diff doesn't do. A test file "
     .. "that only gains tests is normal. Style, naming and nits never fail a change.")
   -- 2026-09-29 (unit 33): the base branch's copy, so a change can't exempt itself by adding an entry
@@ -12414,7 +12611,9 @@ M.SETTINGS_KEEP_SUBKEYS = {
   -- `stopGuards`, the question guard's switch stays (A2/A3 add theirs beside it).
   -- 2026-10-03: and the unfinished-unit reminder's (A2).
   -- 2026-10-03: and the fake-completion check's (A3).
-  stopGuards = { "question", "unfinished", "fakeDone" },
+  -- 2026-12-07: and the open-items check's (mining round 5). Settings now has a switch for each, so a
+  -- Save sends them all; the list stays for a form that ever leaves one out.
+  stopGuards = { "question", "unfinished", "fakeDone", "openItems" },
   -- 2026-10-03: the form now sends `alerts` (idleMinutes, voice); the overlay switch and the
   -- spoken-event list have no inputs, so a Save keeps them.
   alerts = { "onScreen", "voiceEvents" },
@@ -23904,8 +24103,11 @@ M.FEATURES = {
     what = "A session in a .claude/worktrees/ worktree that ends its turn saying the work is done -- with commits ahead of main and no merge request for that worktree -- is sent back once per commit: ExitWorktree, then cc-merge.sh request from the main checkout. Not while background work is running, and never for a commit you answered Not yet. After a compaction, a unit's session is told the finish steps again. stopGuards.unfinished in ~/.claude/cc-config.json, on by default.",
     why = "A unit that says \"done\" but never asks to merge sits finished in its worktree until you notice; now it asks." },
   { key = "fakedone", cat = "Control", new = true, title = "\"Done\" is checked against the diff",
-    what = "A turn that says the work is done while its changes since main -- committed or not -- add a .only, .skip, xit or fdescribe to a test, delete a test, or leave a stub (\"not implemented\", a TODO comment) is sent back once per commit with those lines: fix them, or say why they're meant to be there. The merge checker's own rules, run at the turn end. stopGuards.fakeDone in ~/.claude/cc-config.json, on by default.",
-    why = "A suite can be green because the failing test stopped running; this catches it before the merge request, not after." },
+    what = "A turn that says the work is done while its changes since main -- committed or not -- add a .only, .skip, xit or fdescribe to a test, delete a test, or leave a stub (\"not implemented\", a TODO comment) is sent back once per commit with those lines: fix them, or say why they're meant to be there. Since 2026-12-07 a loosened test counts too: a lint or type check suppressed, CI told to skip or carry on past a failure, a timeout raised or a threshold relaxed in a test, CI or config file, an error swallowed in a test, a snapshot rewritten without its test. The merge checker's own rules, run at the turn end. stopGuards.fakeDone in ~/.claude/cc-config.json or Settings, on by default.",
+    why = "A suite can be green because the failing test stopped running, or stopped checking; this catches it before the merge request, not after." },
+  { key = "openitems", cat = "Control", new = true, title = "Open TODO lines come back",
+    what = "A turn that says the work is done while TODO.md lines this session added are still - [ ] is sent back once per commit, naming them: flip each to [x] once it is done and green ([~] when only a live run can check it), finish it, or say why it stays open. Only the session's own lines count -- Shepherd keeps each TODO.md before the session's Edit, Write or Bash command touches it and compares after -- never lines that were already open or that another session added. stopGuards.openItems in ~/.claude/cc-config.json or Settings, off by default.",
+    why = "A list of open lines a session wrote and forgot reads as unfinished work you have to chase; it now closes them, or says why not, before it reports done." },
   { key = "transcript", cat = "Control", new = true, title = "Transcript peek",
     what = "Read a session's recent back-and-forth, with a search box, right inside the panel.",
     why = "Triage what a session is actually doing in a glance instead of switching windows." },

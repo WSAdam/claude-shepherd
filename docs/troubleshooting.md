@@ -118,9 +118,9 @@ also for a policy that allowed it: the Decisions tab and the audit ledger record
 - **A checklist run paused**: an item is a `[~]` / `(needs live run)` line, a session reported it
   blocked, its tab didn't open, a batch started in the repo, or a hold is on
   ([Fleet → My List](fleet.md#my-list)). **Resume** on the run bar carries on.
-- **A turn was sent back**: one of the three [Stop guards](approvals-and-policies.md#questions-asked-in-prose-come-back)
-  caught a question asked in prose, a "done" over flagged lines, or a finished unit that never asked
-  to merge. Each sends a turn back once, and says why in the session.
+- **A turn was sent back**: one of the four [Stop guards](approvals-and-policies.md#questions-asked-in-prose-come-back)
+  caught a question asked in prose, a "done" over flagged lines, a "done" over TODO.md lines the
+  session added and left open, or a finished unit that never asked to merge. Each sends a turn back once, and says why in the session.
 - **The coach never runs by itself**: its weekly and evidence runs need `coach.enabled`, which a
   fresh install leaves off; the card's **🧭 Coach** button works either way. The Coach overlay opens
   from the **🧭** chip, which shows only while something waits, runs or failed

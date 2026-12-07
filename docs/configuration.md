@@ -17,7 +17,7 @@ holds back merges on a batch grant from the start (`merge.grantWaitsFor` unset m
 category). (The read-only background checks, such as commit counts, the overlap radar and the
 scheduled-tasks lock check, are on too.) A fresh install writes the author's daily
 settings ([defaults/cc-config.json](../defaults/cc-config.json)) when you have no file yet, and
-those also turn on auto-continue, respawn, auto-compact, the three Stop guards (`stopGuards`), the
+those also turn on auto-continue, respawn, auto-compact, three of the four Stop guards (`stopGuards`), the
 merge checker, the worktree fence, the audit ledger and real spawning. Escalation and the coach's own runs
 (`coach.enabled`, which its weekly and evidence runs both need) stay off until you switch them on. On an upgrade, `make setup` adds any of the
 defaults' keys you haven't set, and never changes one you have.
@@ -35,7 +35,8 @@ form-managed block is dropped on Save. Its tabs:
 - **Appearance**: the layout, themes, colours, font, sizing, and the detail-panel switches
   ([Make it yours](customizing.md)).
 - **Approvals**: **Headless approvals** and the gated tools, **Answer questions in Shepherd**,
-  **Answer Claude Code's own prompts in Shepherd** (off by default), the advanced gate settings, the policies (approve repeats, allow/deny patterns), and the
+  **Answer Claude Code's own prompts in Shepherd** (off by default), a switch for each of the four
+  **Stop guards**, the advanced gate settings, the policies (approve repeats, allow/deny patterns), and the
   **Always ask** commands with your own additions
   ([Approvals and policies](approvals-and-policies.md)).
 - **Automation**: escalation, the fleet idle alert, graceful drain, respawn,
@@ -56,7 +57,7 @@ File-only switches include, among others: `providers` and `spawn.provider`
 `subagents.*`, `status.resumeSlack`, `autoContinue.backoff.*`, `fleet.enabled`, `commits.*`,
 `usage.limitAlerts.*`, `ask.waitSeconds`, `ask.awayIdleSeconds`, `native.waitSeconds`, `tabless.autoEndMinutes`, `escalation.hung`, `search.*`,
 `worklist.*`, `decisions.*`, `notifications.days`,
-`context.autoCompactFraction`, `stopGuards.*`, `alerts.onScreen` and
+`context.autoCompactFraction`, `alerts.onScreen` and
 `alerts.voiceEvents`, and the `keystrokes`, `tabBridge` and `stacks` sections.
 
 ## Editing the file by hand
@@ -68,7 +69,7 @@ The panel re-reads the file within about a second (except `hotkeys`, which need 
 
 | Section | What it controls | Reference |
 |---------|------------------|-----------|
-| `gate`, `policies`, `ask`, `native`, `stopGuards` | Gated tools, the worktree fence, auto-allow/deny, always-ask commands, held questions, Claude Code's own prompts and plans answered on the card, the three Stop guards (questions asked in prose, "done" checked against the diff, the finished-unit merge reminder) | [Approvals and policies](approvals-and-policies.md) |
+| `gate`, `policies`, `ask`, `native`, `stopGuards` | Gated tools, the worktree fence, auto-allow/deny, always-ask commands, held questions, Claude Code's own prompts and plans answered on the card, the four Stop guards (questions asked in prose, "done" checked against the diff, open TODO lines, the finished-unit merge reminder) | [Approvals and policies](approvals-and-policies.md) |
 | `merge`, `verify`, `fleet`, `radar`, `tabBridge` | Ready to merge, merge gates, the merge checker, batches, the overlap radar, the tab bridge | [Merging and batches](merging-and-batches.md) |
 | `coach` | The coach | [Automation](automation.md) |
 | `respawn`, `autoContinue`, `resume`, `drain`, `prune`, `cleanup`, `tabless` | Recovery, resuming at a usage limit's reset, and cleanup | [Automation](automation.md), [Controls](controls.md#sessions-with-no-tab) |
@@ -110,6 +111,7 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `native.waitSeconds` | `3600` (at most 3600) | | [Prompts and plans answered on the card](approvals-and-policies.md#prompts-and-plans-answered-on-the-card) |
 | `stopGuards.question` | `false` | `true` | [Questions asked in prose come back](approvals-and-policies.md#questions-asked-in-prose-come-back) |
 | `stopGuards.fakeDone` | `false` | `true` | ["Done" is checked against the diff](approvals-and-policies.md#done-is-checked-against-the-diff) |
+| `stopGuards.openItems` | `false` | `false` | [Open TODO lines come back](approvals-and-policies.md#open-todo-lines-come-back) |
 | `stopGuards.unfinished` | `false` | `true` | [Finished units get a merge reminder](approvals-and-policies.md#finished-units-get-a-merge-reminder) |
 | `verify.onMerge` | `false` (🔎 Verify works either way) | `true` | [The checker](merging-and-batches.md#the-checker-a-read-only-review-of-every-merge-request) |
 | `verify.maxBudgetUsd` / `timeoutSeconds` | `1` / `600` | | [The checker](merging-and-batches.md#the-checker-a-read-only-review-of-every-merge-request) |
@@ -169,7 +171,7 @@ Everything lives under `~/.claude/`:
 | `cc-ask/` | Answers to held questions (the question itself is in the session's status file) |
 | `cc-native/` | Answers to Claude Code's own prompts and plans [held for the card](approvals-and-policies.md#prompts-and-plans-answered-on-the-card), one `<key>.<nonce>.answer` per prompt (the prompt itself is in the session's status file) |
 | `cc-decide/`, `cc-decide.sh` | Left by the decisions inbox, removed 2026-11-19: nothing reads them; `--purge` deletes them |
-| `cc-guard/` | The Stop guards' once-markers: a turn [sent back for asking in prose](approvals-and-policies.md#questions-asked-in-prose-come-back) is marked here, so it is sent back once, and so is the commit a [finished unit was reminded](approvals-and-policies.md#finished-units-get-a-merge-reminder) about, or [sent back for its diff](approvals-and-policies.md#done-is-checked-against-the-diff) |
+| `cc-guard/` | The Stop guards' once-markers: a turn [sent back for asking in prose](approvals-and-policies.md#questions-asked-in-prose-come-back) is marked here, so it is sent back once, and so is the commit a [finished unit was reminded](approvals-and-policies.md#finished-units-get-a-merge-reminder) about, or [sent back for its diff](approvals-and-policies.md#done-is-checked-against-the-diff) or [its open TODO lines](approvals-and-policies.md#open-todo-lines-come-back); also each session's record of the TODO.md lines it added (`<key>.todo-added`, `<key>.todo-pre.*`), removed with the session |
 | `cc-hold/` | Left by the hands-off hold and ❄ Freeze, removed 2026-11-19: nothing reads it; `--purge` deletes it |
 | `cc-inbox/` | The [session mailbox](automation.md#session-mailbox): messages waiting for each session |
 | `cc-send/`, `cc-send.sh` | Left by cc-send, removed 2026-11-19: nothing reads them; `--purge` deletes them |

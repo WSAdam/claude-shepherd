@@ -2104,17 +2104,17 @@ _cc_ctx_crossings() { # $1 source, $2 key
 # A guard looks at how a turn ended and, when it shouldn't have ended that way, blocks the stop ONCE
 # with a reason, so the session carries on: cc-status.sh stop prints it through cc_stop_decision and
 # the card stays working. Precedence, highest first: a mailbox message, the notes request, then the
-# guards in CC_STOP_GUARDS order -- question, then fakeDone (A3, 2026-10-03), then unfinished (A2,
-# 2026-10-03). A mailbox message stands every guard down (it is new input, maybe the very answer);
+# guards in CC_STOP_GUARDS order -- question, then fakeDone (A3, 2026-10-03), then openItems (mining
+# round 5, 2026-12-07), then unfinished (A2, 2026-10-03). A mailbox message stands every guard down (it is new input, maybe the very answer);
 # the notes request joins them (cc_stop_decision puts it first). Among the guards the first that
 # fires is the only one.
 # Each is switched on by stopGuards.<name> (off when the config says nothing; on in defaults/). None
 # runs while stop_hook_active (that stop ends a turn a block already kept going, so a guard can't
 # loop), in plan mode, in Shepherd's own internal runs, or where Shepherd's panel isn't running (a
 # remote host: the card it would send the session to isn't there). A guard blocks once per session
-# and token -- the turn for the question guard, the head sha for fakeDone and unfinished -- through
-# its marker CC_GUARD_DIR/<key>.<guard>, and each block is one ledger event, stop_guard.
-CC_STOP_GUARDS="question fakeDone unfinished"
+# and token -- the turn for the question guard, the head sha for fakeDone, openItems and unfinished --
+# through its marker CC_GUARD_DIR/<key>.<guard>, and each block is one ledger event, stop_guard.
+CC_STOP_GUARDS="question fakeDone openItems unfinished"
 CC_GUARD_PANEL_MAX_AGE="${CC_GUARD_PANEL_MAX_AGE:-30}"   # seconds, as cc-fleet.sh's shepherd_alive
 
 # Is Shepherd's panel running on this machine? Its heartbeat, at most $1 seconds old.
@@ -2344,14 +2344,22 @@ _cc_ctx_finish() { # $1 source, $2 key, $3 cwd
 }
 
 # ---- The fake-completion check (stopGuards.fakeDone, A3, 2026-10-03) --------------------------
-# A bash port of core.diffRedFlags' skipOnly, stub and testDeleted rules (cc-core.lua, the merge
+# A bash port of core.diffRedFlags' rules but markers and testChanged (cc-core.lua, the merge
 # checker's scan), so the Stop hook reads a diff the way the checker does. KEEP IN SYNC:
-# tests/stop-guards.test.sh runs both over tests/fixtures/red-flags/*.diff. Reads a unified diff on
-# stdin; prints one flag a line, deleted tests first, then skip/only, then stubs, each by path:
+# tests/stop-guards.test.sh runs both over tests/fixtures/red-flags/*.diff, and both suites of
+# tests/guard-flags.test.* over tests/fixtures/red-flag-lines.tsv. Reads a unified diff on stdin;
+# prints one flag a line, in core's order (what weakens a test first, stubs last), each by path:
 #   kind US file US count US sample1 US sample2 US sample3      (US = \037; a missing sample is "")
 #   testDeleted  a test path the diff deletes (count and samples: its removed lines)
 #   skipOnly     a new .only / .skip / xit / fdescribe / @Disabled ... in a test path
+#   swallowed    a new catch / except / rescue in a test path that throws the error away
+#   snapshot     a snapshot changed or deleted with no change to its own test in the diff
+#   loosened     a timeout raised or a threshold loosened in a test, CI or config path (sample: old -> new)
+#   ciBypass     CI told to skip or carry on past a failure, or a git hook skipped -- never docs
+#   suppress     a lint or type check switched off -- never docs
 #   stub         "not implemented", todo!(), a TODO/FIXME comment -- in code, never docs or tests
+# (2026-12-07, mining round 5: swallowed, snapshot, loosened, ciBypass and suppress -- a test
+# loosened rather than deleted or skipped. Each regex is written so it can't match its own line.)
 # Byte-wise (LC_ALL=C), as Lua's string functions are; a sample is trimmed and capped at 160
 # characters as core.capChars does (UTF-8 aware, bytes when it isn't valid UTF-8). One line at a
 # time, so a diff cut at a fixed size reads to its torn last line.
@@ -2378,10 +2386,77 @@ function is_test(path,   base, dirs, n, segs, i, lb) {
       || index(lb, "-test.") || substr(lb, 1, 5) == "test_") return 1
   return base ~ /[a-z]Tests?\.[A-Za-z0-9]+$/
 }
+function is_ci(path,   p, base) {
+  p = tolower(path); base = p; sub(/.*\//, "", base)
+  if (base in CIFILE) return 1
+  p = "/" p
+  return index(p, "/.github/workflows/") || index(p, "/.circleci/") || index(p, "/.buildkite/")
+}
+function is_config(path,   base) {
+  base = tolower(path); sub(/.*\//, "", base)
+  if (base in CONFIG) return 1
+  return base ~ /\.config\.[a-z0-9]+$/ || base ~ /^karma\.conf\./ || base ~ /^\.nycrc/ || base ~ /^\.c8rc/ || base ~ /^\.mocharc/
+}
 function classify(   ext) {
   istest = is_test(path)
   ext = ""; if (match(path, /\.[A-Za-z0-9]+$/)) ext = tolower(substr(path, RSTART + 1))
   isdoc = (ext in DOC); classified = 1
+  limits = istest || is_ci(path) || is_config(path)
+}
+# the test a snapshot belongs to: the path without its last __snapshots__/ folder and .snap / .ambr
+function snap_owner(p,   padded, at, pos, k, t) {
+  padded = "/" p; at = 0; pos = 0
+  while ((k = index(substr(padded, pos + 1), "/__snapshots__/")) > 0) { at = pos + k; pos = at }
+  if (!at && substr(p, length(p) - 4) != ".snap") return ""
+  t = at ? substr(padded, 2, at - 1) substr(padded, at + 15) : p
+  if (substr(t, length(t) - 4) == ".snap" || substr(t, length(t) - 4) == ".ambr") t = substr(t, 1, length(t) - 5)
+  return t
+}
+function suppress_line(s,   i) {
+  for (i = 1; i <= NSUP; i++) if (s ~ SUP[i]) return 1
+  return 0
+}
+function ci_line(s,   i, l) {
+  l = tolower(s)
+  for (i = 1; i <= NCI; i++) if (l ~ CI[i]) return 1
+  return 0
+}
+function swallow_line(t,   i) {
+  for (i = 1; i <= NSWALLOW; i++) if (t ~ SWALLOW[i]) return 1
+  if (!hasprev) return 0
+  if ((t == "}" || t == "};") && prev ~ CATCH_OPEN) return 1
+  return (t == "pass" || t == "...") && prev ~ /^except[^:]*:$/
+}
+# the numbers in s into nums[1..NNUM]; returns s with each one replaced by "#"
+function numbers(s, nums,   n, out) {
+  n = 0; out = ""
+  while (match(s, /[0-9]+\.?[0-9]*/)) {
+    out = out substr(s, 1, RSTART - 1) "#"
+    n++; nums[n] = substr(s, RSTART, RLENGTH) + 0
+    s = substr(s, RSTART + RLENGTH)
+  }
+  NNUM = n
+  return out s
+}
+function any_word(s, list,   i) {
+  for (i = 1; i <= list[0]; i++) if (index(s, list[i])) return 1
+  return 0
+}
+function loosened(old, new,   l, up, down, either, on, nn, oskel, nskel, no, k, rose, fell) {
+  l = tolower(new)
+  up = any_word(l, UP); down = any_word(l, DOWN); either = any_word(l, EITHER)
+  if (!(up || down || either)) return 0
+  oskel = numbers(old, on); no = NNUM
+  nskel = numbers(new, nn)
+  if (no == 0 || no != NNUM || oskel != nskel) return 0
+  rose = 0; fell = 0
+  for (k = 1; k <= no; k++) { if (nn[k] > on[k]) rose = 1; else if (nn[k] < on[k]) fell = 1 }
+  return (up && rose) || (down && fell) || (either && (rose || fell))
+}
+function reset_pairs() { remn = 0; added = 0; hasprev = 0 }
+function words(list, s,   n, i, w) {
+  n = split(s, w, " "); list[0] = n
+  for (i = 1; i <= n; i++) list[i] = w[i]
 }
 function trim(s) {
   while (s != "" && ORD[substr(s, 1, 1)] <= 32) s = substr(s, 2)
@@ -2427,14 +2502,22 @@ function emit(kind, bucket,   r) {
   r = r US smp[bucket, 1] US smp[bucket, 2] US smp[bucket, 3]
   nf++; rec[nf] = r; rkey[nf] = ORDER[kind] US path
 }
-function close_file(   b, k) {
+function close_file(   b, k, nb, owner) {
   if (!cur) return
   if (!classified) classify()
+  PATHS[path] = 1
+  if (match(path, /\.[^.\/]+$/)) STEMS[substr(path, 1, RSTART - 1)] = 1
   if (istest && deleted) emit("testDeleted", "removed")
   if (cnt["skip"] > 0) emit("skipOnly", "skip")
+  if (cnt["swallow"] > 0) emit("swallowed", "swallow")
+  if (cnt["loose"] > 0) emit("loosened", "loose")
+  if (cnt["ci"] > 0) emit("ciBypass", "ci")
+  if (cnt["suppress"] > 0) emit("suppress", "suppress")
   if (cnt["stub"] > 0) emit("stub", "stub")
-  split("removed skip stub", b, " ")
-  for (k = 1; k <= 3; k++) { cnt[b[k]] = 0; delete smp[b[k], 1]; delete smp[b[k], 2]; delete smp[b[k], 3] }
+  owner = snap_owner(path)
+  if (owner != "" && !isnew && (deleted || changed > 0)) { ns++; SNAPP[ns] = path; SNAPO[ns] = owner; SNAPC[ns] = changed }
+  nb = split("removed skip stub swallow loose ci suppress", b, " ")
+  for (k = 1; k <= nb; k++) { cnt[b[k]] = 0; delete smp[b[k], 1]; delete smp[b[k], 2]; delete smp[b[k], 3] }
   cur = 0
 }
 BEGIN {
@@ -2443,7 +2526,14 @@ BEGIN {
   TESTDIR["test"]; TESTDIR["tests"]; TESTDIR["__tests__"]; TESTDIR["fixture"]; TESTDIR["fixtures"]
   TESTDIR["testdata"]; TESTDIR["e2e"]; TESTDIR["isolate"]
   DOC["md"]; DOC["markdown"]; DOC["txt"]; DOC["rst"]; DOC["adoc"]
-  ORDER["testDeleted"] = 2; ORDER["skipOnly"] = 4; ORDER["stub"] = 5
+  # CHECKER_FLAG_ORDER in cc-core.lua, two digits so the sort key compares as text
+  ORDER["testDeleted"] = "02"; ORDER["skipOnly"] = "04"; ORDER["swallowed"] = "05"; ORDER["snapshot"] = "06"
+  ORDER["loosened"] = "07"; ORDER["ciBypass"] = "08"; ORDER["suppress"] = "09"; ORDER["stub"] = "10"
+  CIFILE[".gitlab-ci.yml"]; CIFILE[".travis.yml"]; CIFILE["jenkinsfile"]; CIFILE["azure-pipelines.yml"]
+  CIFILE["bitbucket-pipelines.yml"]
+  CONFIG["package.json"]; CONFIG["deno.json"]; CONFIG["deno.jsonc"]; CONFIG["pytest.ini"]; CONFIG["setup.cfg"]
+  CONFIG["tox.ini"]; CONFIG["pyproject.toml"]; CONFIG[".coveragerc"]; CONFIG["codecov.yml"]; CONFIG["codecov.yaml"]
+  CONFIG["makefile"]; CONFIG[".luacheckrc"]; CONFIG[".busted"]
   # CHECKER_SKIP_PATTERNS, in order: %f[%w_] is W, %s* is S
   W = "(^|[^A-Za-z0-9_])"; S = "[[:space:]]*"
   SKIP[1] = "\\.only" S "\\("; SKIP[2] = "\\.skip" S "\\("; SKIP[3] = W "xit" S "\\("
@@ -2454,30 +2544,71 @@ BEGIN {
   # name or folder after the word (".md", "/") is no comment: root .. "/TODO.md" read as a stub
   STUB_PRE = "(^|[[:space:]!<#*/-])[-/#*]" S; STUB_END = "([^A-Za-z0-9_./]|\\.([^A-Za-z0-9_]|$)|$)"
   STUB_TODO = STUB_PRE "todo" STUB_END; STUB_FIXME = STUB_PRE "fixme" STUB_END
-  cur = 0; header = 0; nf = 0
+  # 2026-12-07: cc-core.lua CHECKER_SUPPRESS_PATTERNS, CHECKER_CI_PATTERNS (on the lower-cased line),
+  # CHECKER_SWALLOW_PATTERNS (on the trimmed line) and the LOOSE_* words, in that order
+  SUP[1] = "@ts[-]ignore"; SUP[2] = "@ts[-]expect[-]error"; SUP[3] = "@ts[-]nocheck"; SUP[4] = "eslint[-]disable"
+  SUP[5] = "deno[-]lint[-]ignore"; SUP[6] = "biome[-]ignore"; SUP[7] = "#" S "type:" S "ignore"
+  SUP[8] = "#" S "noqa([^A-Za-z0-9_]|$)"; SUP[9] = "#" S "pylint:" S "disable"; SUP[10] = "--" S "luacheck:" S "ignore"
+  SUP[11] = "--" S "luacheck:" S "push[[:space:]]+ignore"; SUP[12] = "#" S "shellcheck[[:space:]]+disable"
+  SUP[13] = "//" S "nolint([^A-Za-z0-9_]|$)"; SUP[14] = "rubocop:" S "disable"; SUP[15] = "istanbul[[:space:]]+ignore"
+  SUP[16] = W "c8[[:space:]]+ignore"; SUP[17] = "pragma:" S "no[[:space:]]+cover"; NSUP = 17
+  CI[1] = "\\[skip ci\\]"; CI[2] = "\\[ci skip\\]"; CI[3] = "\\[no ci\\]"; CI[4] = "\\[skip actions\\]"
+  CI[5] = "continue[-]on[-]error:" S "true"; CI[6] = "--no[-]verify([^a-z0-9_-]|$)"; CI[7] = "allow_failure:" S "true"; NCI = 7
+  SWALLOW[1] = W "catch" S "(\\([^()]*\\))?" S "\\{" S "(/\\*[^*]*\\*/" S ")?\\}"
+  SWALLOW[2] = W "rescue[[:space:]]+nil([^A-Za-z0-9_]|$)"; SWALLOW[3] = "^except[^:]*:" S "pass([^A-Za-z0-9_]|$)"
+  SWALLOW[4] = "\\.catch\\(" S "(\\([A-Za-z0-9_,[:space:]]*\\)|[A-Za-z0-9_]+)" S "=>" S "(\\{" S "\\}|null|undefined)" S "\\)"
+  NSWALLOW = 4
+  CATCH_OPEN = W "catch" S "(\\([^()]*\\))?" S "\\{$"
+  words(UP, "timeout retries retry attempts tolerance epsilon slack maxwarnings max_warnings max-warnings maxdiff")
+  words(DOWN, "coverage fail_under fail-under failunder minimum"); words(EITHER, "threshold")
+  cur = 0; header = 0; nf = 0; ns = 0
 }
 {
   line = $0
   if (substr(line, length(line), 1) == "\r") line = substr(line, 1, length(line) - 1)
   if (substr(line, 1, 11) == "diff --git ") {
     close_file()
-    cur = 1; header = 1; path = git_path(line); deleted = 0; classified = 0
+    cur = 1; header = 1; path = git_path(line); deleted = 0; isnew = 0; classified = 0; changed = 0; reset_pairs()
   } else if (cur && header) {
     if (substr(line, 1, 17) == "deleted file mode") deleted = 1
+    else if (substr(line, 1, 13) == "new file mode") isnew = 1
     else if (substr(line, 1, 6) == "+++ b/") path = substr(line, 7)
     else if (substr(line, 1, 2) == "@@") { header = 0; classify() }
-  } else if (cur && substr(line, 1, 2) != "@@") {
+  } else if (cur && substr(line, 1, 2) == "@@") {
+    reset_pairs()
+  } else if (cur) {
     c = substr(line, 1, 1); content = substr(line, 2)
     if (c == "+") {
+      changed++; added++
+      t = trim(content)
       if (substr(content, 1, 8) == "<<<<<<< " || substr(content, 1, 8) == ">>>>>>> " || content == "=======") {
-        # a conflict marker: the checker flags those itself, never as skip/only or a stub
-      } else if (istest) { if (skip_line(content)) bump("skip", content) }
-      else if (!isdoc && stub_line(content)) bump("stub", content)
-    } else if (c == "-" && istest) bump("removed", content)
+        # a conflict marker: the checker flags those itself, never as anything else
+      } else {
+        if (istest) {
+          if (skip_line(content)) bump("skip", content)
+          if (swallow_line(t)) bump("swallow", content)
+        } else if (!isdoc && stub_line(content)) bump("stub", content)
+        if (!isdoc) {
+          if (suppress_line(content)) bump("suppress", content)
+          if (ci_line(content)) bump("ci", content)
+        }
+        if (limits && added <= remn && loosened(rem[added], content)) bump("loose", trim(rem[added]) " -> " t)
+      }
+      prev = t; hasprev = 1
+    } else if (c == "-") {
+      changed++
+      if (added > 0) reset_pairs()
+      remn++; rem[remn] = content; hasprev = 0
+      if (istest) bump("removed", content)
+    } else reset_pairs()
   }
 }
 END {
   close_file()
+  for (s = 1; s <= ns; s++) {
+    if ((SNAPO[s] in PATHS) || (SNAPO[s] in STEMS)) continue
+    nf++; rec[nf] = "snapshot" US SNAPP[s] US SNAPC[s] US "" US "" US ""; rkey[nf] = ORDER["snapshot"] US SNAPP[s]
+  }
   for (i = 2; i <= nf; i++) {
     r = rec[i]; k = rkey[i]
     for (j = i - 1; j >= 1 && rkey[j] > k; j--) { rec[j + 1] = rec[j]; rkey[j + 1] = rkey[j] }
@@ -2494,6 +2625,11 @@ cc_red_flag_lines() {
     BEGIN { FS = "\037" }
     $1 == "testDeleted" { print "test deleted: " $2 (($3 > 0) ? " (" $3 " line(s))" : ""); next }
     $1 == "skipOnly"    { print "new skip/only in " $2 (($4 != "") ? ": " $4 : ""); next }
+    $1 == "swallowed"   { print "error swallowed in test " $2 (($4 != "") ? ": " $4 : ""); next }
+    $1 == "snapshot"    { print "snapshot changed without its test: " $2 " (" $3 " line(s))"; next }
+    $1 == "loosened"    { print "timeout raised or threshold loosened in " $2 (($4 != "") ? ": " $4 : ""); next }
+    $1 == "ciBypass"    { print "CI bypass in " $2 (($4 != "") ? ": " $4 : ""); next }
+    $1 == "suppress"    { print "lint/type check switched off in " $2 (($4 != "") ? ": " $4 : ""); next }
     $1 == "stub"        { print "stub in " $2 (($4 != "") ? ": " $4 : ""); next }'
 }
 
@@ -2534,7 +2670,160 @@ _cc_guard_fakeDone() { # $1 key, $2 hook input
   CC_GUARD_DETAIL="$n red flag$([ "$n" = 1 ] || echo s): $first"
   CC_GUARD_REASON="[shepherd] You said the work is done, but your changes since $base (committed and not) look unfinished:
 $listed$more
-A test switched off, focused or deleted, or a stub left in, means it isn't done yet: finish it or put the test back, run the suite again, then end the turn. If a line is meant to be there, say why in one line and carry on."
+A test switched off, focused, deleted or loosened (a check suppressed, CI bypassed, a timeout or threshold relaxed, an error swallowed, a snapshot rewritten without its test), or a stub left in, means it isn't done yet: finish it or put the test back as it was, run the suite again, then end the turn. If a line is meant to be there, say why in one line and carry on."
+  return 0
+}
+
+# ---- The open-items check (stopGuards.openItems, mining round 5, 2026-12-07) -------------------
+# A turn that says the work is done while TODO.md lines THIS SESSION added are still "- [ ]" is sent
+# back once per head sha, naming them. Which lines it added is read from its own writes, never
+# guessed from a baseline: before each tool call that names a TODO.md -- an Edit / Write / MultiEdit
+# of one, or a Bash command with "TODO.md" in it -- PreToolUse keeps the items of every TODO.md it may
+# write (cc_todo_before: CC_GUARD_DIR/<key>.todo-pre.<tool_use_id>), and after it PostToolUse (or
+# PostToolUseFailure) appends the open lines that weren't there before to <key>.todo-added
+# (cc_todo_after: path US text). Neither the file at the session's start nor the branch point says
+# what this session wrote: a gitignored TODO.md (this repo's) has no branch-point copy, the main
+# checkout's branch point is HEAD, a worktree entered after the start had no start copy, and both
+# would hand this session the lines another session appended meanwhile. Recorded only while the
+# switch is on (lines from before it went on are never named) and never in Shepherd's own runs. The
+# files are "<key>." files, so they go with the session (cc_remove, FX.removeStatus).
+
+# todo_item(line): is it a TODO.md checkbox item, as core.parseTodoFile reads one? Sets ITEM_MARK
+# (" ", x, X or ~) and ITEM_TEXT (trimmed, at most 500 bytes).
+CC_TODO_ITEM_FN='
+function todo_item(line,   m) {
+  sub(/\r$/, "", line)
+  if (!match(line, /^[[:space:]]*[-*+][[:space:]]+\[[ xX~]\][[:space:]]+/)) return 0
+  m = substr(line, RSTART, RLENGTH); ITEM_MARK = substr(m, index(m, "[") + 1, 1)
+  ITEM_TEXT = substr(line, RSTART + RLENGTH); sub(/^[[:space:]]+/, "", ITEM_TEXT); sub(/[[:space:]]+$/, "", ITEM_TEXT)
+  ITEM_TEXT = substr(ITEM_TEXT, 1, 500)
+  return ITEM_TEXT != ""
+}'
+CC_OPEN_ITEMS_SHOW=8   # open lines the reason lists
+
+# Path $1 with its folder resolved (symlinks too: /var is /private/var on macOS), when it exists.
+_cc_todo_canon() {
+  local d="${1%/*}" r
+  [ "$d" != "$1" ] || d="."
+  if r="$(cd "$d" 2>/dev/null && pwd -P)"; then printf '%s/%s\n' "$r" "${1##*/}"; else printf '%s\n' "$1"; fi
+}
+
+# The TODO.md files tool call $1 (its hook input; $2 its cwd) may write, one canonical path a line:
+# an Edit / Write / MultiEdit's file_path when it is a TODO.md; for a Bash command naming TODO.md,
+# each absolute path to one in it, the cwd's and its checkout's.
+_cc_todo_targets() { # $1 hook input, $2 cwd
+  local p cmd top
+  case "$(cc_get "$1" '.tool_name')" in
+    Edit|Write|MultiEdit)
+      p="$(cc_get "$1" '.tool_input.file_path')"
+      case "$p" in */TODO.md) ;; TODO.md) p="$2/TODO.md" ;; *) return 0 ;; esac
+      _cc_todo_canon "$p" ;;
+    Bash)
+      cmd="$(cc_get "$1" '.tool_input.command')"
+      case "$cmd" in *TODO.md*) ;; *) return 0 ;; esac
+      { printf '%s\n' "$cmd" | grep -oE '/[^[:space:]"'"'"'`;|&<>()]*/TODO\.md'
+        [ -z "$2" ] || printf '%s\n' "$2/TODO.md"
+        [ -z "$2" ] || top="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-parse --show-toplevel 2>/dev/null)"
+        [ -z "$top" ] || printf '%s\n' "$top/TODO.md"
+      } | while IFS= read -r p; do _cc_todo_canon "$p"; done | awk '!seen[$0]++' ;;
+  esac
+}
+
+# Before a tool call (PreToolUse; cc-status.sh calls it only when the input names TODO.md): keep the
+# items of each TODO.md it may write, "path US text" a line, plus "path US" for each path, in
+# CC_GUARD_DIR/<key>.todo-pre.<tool_use_id>.
+cc_todo_before() { # $1 key, $2 hook input, $3 cwd
+  local id f targets t
+  [ -z "${CC_SHEPHERD_INTERNAL:-}" ] || return 0
+  case "$1" in ''|.|..|*/*) return 0 ;; esac
+  cc_have_jq || return 0
+  id="$(cc_get "$2" '.tool_use_id')"
+  case "$id" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  [ "$(cc_config '.stopGuards.openItems' 'false')" = true ] || return 0
+  targets="$(_cc_todo_targets "$2" "$3")"
+  [ -n "$targets" ] || return 0
+  mkdir -p "$CC_GUARD_DIR" 2>/dev/null || return 0
+  f="$CC_GUARD_DIR/$1.todo-pre.$id"
+  # (a TODO.md that doesn't exist yet is kept as a path with no items: all it gets is the session's)
+  while IFS= read -r t; do
+    printf '%s\037\n' "$t"
+    if [ -f "$t" ]; then
+      P="$t" LC_ALL=C awk "$CC_TODO_ITEM_FN"'
+        { if (todo_item($0)) print ENVIRON["P"] "\037" ITEM_TEXT }' "$t" 2>/dev/null
+    fi
+  done <<< "$targets" > "$f.tmp.$$"
+  mv -f "$f.tmp.$$" "$f" 2>/dev/null || rm -f "$f.tmp.$$" 2>/dev/null
+  return 0
+}
+
+# After the tool call (PostToolUse / PostToolUseFailure): the open items each kept TODO.md holds now
+# that it didn't hold before go on the session's record, CC_GUARD_DIR/<key>.todo-added (path US text,
+# each once). Pure bash until a before-snapshot exists for this call.
+cc_todo_after() { # $1 key, $2 tool_use_id
+  local pre added have
+  case "$1" in ''|.|..|*/*) return 0 ;; esac
+  case "$2" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  pre="$CC_GUARD_DIR/$1.todo-pre.$2"
+  [ -f "$pre" ] || return 0
+  added="$CC_GUARD_DIR/$1.todo-added"
+  have="$added"; [ -f "$have" ] || have=/dev/null
+  LC_ALL=C awk "$CC_TODO_ITEM_FN"'
+    BEGIN { FS = "\037" }
+    FILENAME == ARGV[1] { before[$1 FS $2] = 1; if (!($1 in P)) { P[$1] = 1; ord[++n] = $1 }; next }
+    { have[$0] = 1 }
+    END {
+      for (i = 1; i <= n; i++) {
+        p = ord[i]
+        while ((getline line < p) > 0) {
+          if (!todo_item(line) || ITEM_MARK != " ") continue
+          k = p FS ITEM_TEXT
+          if ((k in before) || (k in have)) continue
+          have[k] = 1; print k
+        }
+        close(p)
+      }
+    }' "$pre" "$have" >> "$added" 2>/dev/null
+  rm -f "$pre" 2>/dev/null
+  return 0
+}
+
+# The open-items check (stopGuards.openItems): the turn claims done (cheap first: is there a record at
+# all, then the claim), and lines on the session's record are still "- [ ]" in their TODO.md. Blocks
+# once per head sha of the cwd's checkout (CC_GUARD_TOKEN; "none" outside git), naming them by file.
+_cc_guard_openItems() { # $1 key, $2 hook input
+  local key="$1" in="$2" added open n listed shown more first cwd sha
+  added="$CC_GUARD_DIR/$key.todo-added"
+  [ -s "$added" ] || return 1
+  cc_claims_done "$(cc_stop_text "$in")" >/dev/null || return 1
+  open="$(LC_ALL=C awk "$CC_TODO_ITEM_FN"'
+    BEGIN { FS = "\037" }
+    { want[$1 FS $2] = 1; if (!($1 in P)) { P[$1] = 1; ord[++n] = $1 } }
+    END {
+      for (i = 1; i <= n; i++) {
+        p = ord[i]
+        while ((getline line < p) > 0) {
+          if (!todo_item(line) || ITEM_MARK != " ") continue
+          k = p FS ITEM_TEXT
+          if ((k in want) && !(k in shown)) { shown[k] = 1; print k }
+        }
+        close(p)
+      }
+    }' "$added" 2>/dev/null)"
+  [ -n "$open" ] || return 1
+  n="$(printf '%s\n' "$open" | grep -c .)"
+  listed="$(printf '%s\n' "$open" | head -n "$CC_OPEN_ITEMS_SHOW" \
+    | LC_ALL=C awk -F '\037' '$1 != last { print "In " $1 ":"; last = $1 } { print "- [ ] " $2 }')"
+  shown="$(printf '%s\n' "$open" | head -n "$CC_OPEN_ITEMS_SHOW" | grep -c .)"
+  more=""; [ "$n" -le "$shown" ] || more=$'\n'"- ...and $((n - shown)) more"
+  first="- [ ] $(printf '%s\n' "$open" | head -n 1 | cut -d $'\037' -f 2-)"
+  cwd="$(cc_get "$in" '.cwd')"
+  sha=""
+  [ -z "$cwd" ] || [ ! -d "$cwd" ] || sha="$(GIT_OPTIONAL_LOCKS=0 git -C "$cwd" rev-parse --verify --quiet HEAD 2>/dev/null)"
+  CC_GUARD_TOKEN="${sha:-none}"
+  CC_GUARD_DETAIL="$n open line$([ "$n" = 1 ] || echo s): $first"
+  CC_GUARD_REASON="[shepherd] You said the work is done, but TODO.md lines you added this session are still open:
+$listed$more
+Flip each one to [x] once it is done and its test is green ([~] when only a live run can check it), or finish it first. If a line is meant to stay open, say why in one line and carry on."
   return 0
 }
 

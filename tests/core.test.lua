@@ -7419,7 +7419,8 @@ do
   -- 2026-11-19: 52 -> 51, REQUIREMENT CHANGE: playbooks in My List ("playbooks", flagged new) were removed.
   -- 2026-11-19: 51 -> 52 for an approval card's change shown as a diff ("changediff", flagged new).
   -- 2026-11-19: 52 -> 53 for Claude Code's own prompts and plans answered on the card ("nativeprompts", flagged new).
-  eq("FEATURES: the 53 new features are flagged", newCount, 53)
+  -- 2026-12-07: 53 -> 54 for the open-items Stop guard ("openitems", flagged new; tests/guard-flags.test.lua).
+  eq("FEATURES: the 54 new features are flagged", newCount, 54)
   check("FEATURES: lists an approval card's change as a diff", keys.changediff == true)
   check("FEATURES: lists prompts and plans answered on the card", keys.nativeprompts == true)
   check("FEATURES: lists the Compare tab", keys.compare == true)
