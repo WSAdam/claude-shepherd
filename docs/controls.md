@@ -200,6 +200,23 @@ without a folder falls back to the same prompts.)
 - **Open existing / Start new project**: open a folder, or create a new one and start in it. A new
   project gets extra settle time, opens VS Code with `--disable-workspace-trust`, and **pastes** the
   initial task, so the prompt reliably lands.
+- **Start new project** is a four-step wizard ([cc-newproject.sh](../cc-newproject.sh) does the work):
+  1. **Where**: the folder the project goes in (search, Recent or Browse). Its own folder is made inside.
+  2. **Name**: shows the folder and the GitHub repo name it will get as you type, and won't go on
+     for a name with unsupported characters or a folder that already has files.
+  3. **GitHub**: on by default, under the account `gh` is signed in as. Pick one of your orgs instead
+     (one that doesn't let you create repos is listed but can't be picked), edit the repo name, and
+     choose Private (the default) or Public. Without `gh`, or signed out (`gh auth login`), the step
+     says so and the project is made without a repo; **Retry** asks again.
+  4. **Start**: what Create project will do, the initial task, Open in, Permission mode, and
+     **Scope it first with /pm init** (on by default): the session starts on
+     [`/pm init`](project-plan.md#pm).
+
+  Create project makes the folder with `README.md`, `.gitignore` and `.gitattributes`, commits them on
+  `main`, then creates the repo and pushes. A taken repo name, an unreachable GitHub or a folder with
+  files refuses before anything is made, and takes you back to the step to fix. If the repo can't be
+  made after the folder was, the session still starts and a toast says why. Closing the dialog while
+  it works still makes the project, but starts no session.
 - **Presets**: ▶ chips that spawn a saved folder + editor + mode bundle in one click.
   **Save as preset** captures the current form (`~/.claude/cc-presets.json`; ✕ deletes). Picking a
   known folder also recalls the editor and mode you last used there.

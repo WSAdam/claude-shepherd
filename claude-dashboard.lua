@@ -11076,6 +11076,128 @@ function FX.planRefresh(root, onDone)
   end
 end
 
+-- ---- Start new project: the wizard's background work (2026-12-07) ----
+-- np-owners runs cc-newproject.sh owners (gh asks GitHub) and keeps the answer FX.NP_OWNERS_TTL
+-- seconds, a failure FX.NP_OWNERS_RETRY; np-create runs cc-newproject.sh create, ONE at a time, then
+-- starts the session in the new folder. Both are background tasks: gh talks to GitHub, and a
+-- synchronous run would freeze every card. A run that never answers is settled as a failure at its
+-- deadline (a retained timer), so the wizard can say so and offer Retry. The rules are core's.
+FX.NP_OWNERS_TTL, FX.NP_OWNERS_RETRY, FX.NP_OWNERS_DEADLINE, FX.NP_CREATE_DEADLINE = 600, 20, 30, 180
+FX._np = { owners = nil, ownersAt = 0, ownersRun = nil, create = nil }
+function FX.npScript() return CLAUDE_DIR .. "/cc-newproject.sh" end
+-- What is at a new project's path: "missing" | "empty" | "full" | "file" (core.newProjectCheck's
+-- probe). A link counts as a file: the script refuses one too.
+function FX.dirState(path)
+  local mode = hs.fs.symlinkAttributes(path, "mode")
+  if mode == nil then return "missing" end
+  if mode ~= "directory" then return "file" end
+  local ok, iter, obj = pcall(hs.fs.dir, path)
+  if not ok or type(iter) ~= "function" then return "full" end   -- unreadable: never "free"
+  local state = "empty"
+  for name in iter, obj do
+    if name ~= "." and name ~= ".." then state = "full"; break end
+  end
+  if obj then pcall(function() obj:close() end) end
+  return state
+end
+function FX.npOwners(force, reply)
+  local s, now = FX._np, FX.now()
+  local o = s.owners
+  if not force and o and not s.ownersRun
+     and (now - (s.ownersAt or 0)) < (o.ok and FX.NP_OWNERS_TTL or FX.NP_OWNERS_RETRY) then
+    if reply then reply(o) end
+    return
+  end
+  if s.ownersRun then   -- one run at a time: wait on it (a Retry included)
+    if reply then s.ownersRun.cbs[#s.ownersRun.cbs + 1] = reply end
+    return
+  end
+  local run = { at = now, cbs = {} }
+  if reply then run.cbs[1] = reply end
+  s.ownersRun = run
+  local function settle(ans)
+    if s.ownersRun ~= run then return end
+    s.ownersRun, s.owners, s.ownersAt = nil, ans, FX.now()
+    if s.ownersTimer then pcall(function() s.ownersTimer:stop() end); s.ownersTimer = nil end
+    for _, cb in ipairs(run.cbs) do pcall(cb, ans) end
+  end
+  local ok, t = pcall(function()
+    return FX.taskToFiles("/bin/bash", function(code, out)
+      local ans = core.parseNewProjectOwners(out)
+      if not ans.ok then print("[cc-dashboard] ⚠️ new project: no GitHub owners -- " .. tostring(ans.why) .. " (exit " .. tostring(code) .. ")") end
+      settle(ans)
+    end, { FX.npScript(), "owners" })
+  end)
+  run.task = (ok and t) or nil
+  if not (run.task and run.task:start()) then
+    print("❌ [cc-dashboard] new project: couldn't start cc-newproject.sh owners")
+    return settle({ ok = false, orgs = {}, why = "couldn't run cc-newproject.sh" })
+  end
+  s.ownersTimer = hs.timer.doAfter(FX.NP_OWNERS_DEADLINE, function()
+    if s.ownersRun ~= run then return end
+    pcall(function() run.task:terminate() end)
+    settle({ ok = false, orgs = {}, why = "GitHub didn't answer in " .. FX.NP_OWNERS_DEADLINE .. "s" })
+  end)
+end
+-- p = the wizard's message: { id, parent, name, github = {owner, repo, visibility} | nil, pm, task,
+-- editor, permMode }. reply(r) gets core.parseNewProjectResult's answer (or a refusal), carrying p.id.
+function FX.npCreate(p, reply)
+  local s = FX._np
+  local id = (type(p.id) == "string" or type(p.id) == "number") and tostring(p.id):sub(1, 40) or nil
+  local function answer(r) r.id = id; if reply then pcall(reply, r) end end
+  if s.create then return answer({ ok = false, step = 4, why = "already making a project -- wait for it to finish" }) end
+  local parent = tostring(p.parent or "")
+  if parent:sub(1, 1) == "~" then parent = (os.getenv("HOME") or "") .. parent:sub(2) end
+  local args, why, step = core.newProjectArgs({ parent = parent, name = p.name,
+    github = type(p.github) == "table" and p.github or nil })
+  if not args then return answer({ ok = false, step = step or 4, why = why or "not made" }) end
+  local editor = (type(p.editor) == "string" and p.editor ~= "") and p.editor or nil
+  local permMode = (type(p.permMode) == "string" and p.permMode ~= "") and p.permMode or nil
+  local run = { at = FX.now(), cancelled = false }
+  s.create = run
+  print("🚀 [cc-orch] new project: " .. table.concat(args, " "))
+  local function settle(r)
+    if s.create ~= run then return end
+    s.create = nil
+    if s.createTimer then pcall(function() s.createTimer:stop() end); s.createTimer = nil end
+    if r.ok then
+      FX.writeRecent(core.recentPush(FX.readRecent(), r.dir))
+      FX.writePresets(core.presetMarkUsed(FX.readPresets(), r.dir, { editor = editor, permMode = permMode }))
+      local msg = core.newProjectToast(r)
+      if run.cancelled then
+        msg = msg .. " -- the dialog was closed, so no session was started"
+      else
+        FX.spawnSession(editor, r.dir, core.newProjectTask(p.pm == true, p.task), permMode, nil, nil, true)
+      end
+      print("[cc-orch] new project " .. r.dir .. ": " .. msg)
+      pcall(function() FX.alert(msg) end)
+    else
+      print("❌ [cc-orch] new project not made: " .. tostring(r.why))
+      -- the wizard shows it in place; a closed one can't, so the toast does
+      if run.cancelled then pcall(function() FX.alert("❌ New project not made: " .. tostring(r.why)) end) end
+    end
+    answer(r)
+  end
+  local argv = { FX.npScript() }
+  for _, a in ipairs(args) do argv[#argv + 1] = a end
+  local ok, t = pcall(function()
+    return FX.taskToFiles("/bin/bash", function(code, out, err)
+      settle(core.parseNewProjectResult(out, code, err))
+    end, argv)
+  end)
+  run.task = (ok and t) or nil
+  if not (run.task and run.task:start()) then
+    print("❌ [cc-orch] new project: couldn't start cc-newproject.sh create")
+    return settle({ ok = false, step = 4, why = "couldn't run cc-newproject.sh" })
+  end
+  s.createTimer = hs.timer.doAfter(FX.NP_CREATE_DEADLINE, function()
+    if s.create ~= run then return end
+    pcall(function() run.task:terminate() end)
+    settle({ ok = false, step = 4, why = "it didn't finish in " .. FX.NP_CREATE_DEADLINE
+      .. "s -- check " .. tostring(args[3]) .. " before trying again" })
+  end)
+end
+
 -- The plan on the cards (2026-12-05): a chip per project -- verified/total and what has drifted
 -- (core.planBadge) -- stamped on every instance of the project as it.plan, the way it.mainRed is.
 -- A quiet tick costs table lookups: an answer is asked for again only when My List's store was
@@ -12239,6 +12361,31 @@ local function handleBridgeMsg(msg)
     pcall(function() wv:evaluateJavaScript("ccSearchResults(" .. hitsJson .. ")") end)
     return
   end
+  -- Start new project's wizard (2026-12-07): the check as he types (a stat, no process), the GitHub
+  -- owners and the create, both in background tasks (FX.npOwners / FX.npCreate). Every rule is core's.
+  if a == "np-check" then
+    local okp, p = pcall(hs.json.decode, payload.text or "{}")
+    local c = core.newProjectCheck((okp and type(p) == "table") and p or {}, FX.dirState, os.getenv("HOME"))
+    pcall(function() wv:evaluateJavaScript("ccNpCheck(" .. hs.json.encode(c) .. ")") end)
+    return
+  end
+  if a == "np-owners" then
+    FX.npOwners(payload.v == "force", function(o)
+      pcall(function() wv:evaluateJavaScript("ccNpOwners(" .. hs.json.encode(o) .. ")") end)
+    end)
+    return
+  end
+  if a == "np-create" then
+    local okp, p = pcall(hs.json.decode, payload.text or "{}")
+    FX.npCreate((okp and type(p) == "table") and p or {}, function(r)
+      pcall(function() wv:evaluateJavaScript("ccNpResult(" .. hs.json.encode(r) .. ")") end)
+    end)
+    return
+  end
+  if a == "np-cancel" then
+    if FX._np.create then FX._np.create.cancelled = true end
+    return
+  end
   if a == "spawn" then
     -- From the in-panel modal (carries mode + dir/parent+name + editor); with no
     -- usable dir we fall back to the native two-prompt flow (also the ⌘⌥S path).
@@ -12252,28 +12399,10 @@ local function handleBridgeMsg(msg)
     local mode   = tostring(payload.mode or "")
     local editor = payload.editor and tostring(payload.editor) or nil
     local task   = payload.text and tostring(payload.text) or nil
+    -- 2026-12-07: a NEW project no longer comes through here -- the Start new project wizard sends
+    -- np-create (FX.npCreate: cc-newproject.sh makes the folder, its first commit and its repo)
     local dir
-    if mode == "new" then
-      local parentDir = expandHome(payload.parent)
-      local projName = tostring(payload.name or "")
-      local why
-      dir, why = core.newProjectPath(parentDir, projName)
-      if not dir then
-        -- The rejection reason comes from the validator itself (single source
-        -- of truth) -- a bare "invalid" popup was field-proven undiagnosable,
-        -- and re-deriving the reason here could mislabel future checks.
-        why = why or "invalid project name or parent folder"
-        print("[cc-orch] new-project rejected: " .. why)
-        pcall(function() FX.alert("Claude Shepherd: " .. why) end)
-        return
-      end
-      if not FX.mkdirP(dir) then
-        print("[cc-orch] new-project mkdir failed: " .. dir)
-        pcall(function() FX.alert("Claude Shepherd: couldn't create " .. dir) end)
-        return
-      end
-      print("[cc-orch] new project folder ready: " .. dir)
-    elseif mode == "existing" then
+    if mode == "existing" then
       dir = payload.dir and expandHome(payload.dir) or ""
     end
     if not dir or dir == "" then
@@ -12309,7 +12438,7 @@ local function handleBridgeMsg(msg)
     end
     -- 2026-11-19: the dialog has no provider choice; nil = the spawn.provider default, as ⌘⌥S
     FX.spawnSession(editor, dir, task, payload.permMode and tostring(payload.permMode) or nil,
-      nil, agentOpts, mode == "new")
+      nil, agentOpts, false)
     return
   end
   if a == "clear" or a == "compact" then
@@ -15066,11 +15195,28 @@ local HTML = [[
             padding:10px 12px; border-bottom:1px solid var(--border); font-weight:700; color:var(--text-strong); }
   #n-body { flex:1; overflow-y:auto; padding:10px 12px; }
   #n-foot { display:flex; gap:8px; padding:10px 12px; border-top:1px solid var(--border); }
-  #n-spawn { background:var(--surface); color:var(--ok); border:1px solid var(--ok); border-radius:8px;
+  #n-spawn, #n-next { background:var(--surface); color:var(--ok); border:1px solid var(--ok); border-radius:8px;
              font-size:13px; padding:6px 14px; cursor:pointer; }
-  #n-foot button:not(#n-spawn) { background:var(--surface); color:var(--text-2); border:1px solid var(--border);
+  #n-foot button:not(#n-spawn):not(#n-next) { background:var(--surface); color:var(--text-2); border:1px solid var(--border);
              border-radius:8px; font-size:13px; padding:6px 14px; cursor:pointer; }
-  #n-path, #n-name { width:100%; box-sizing:border-box; margin-top:2px; }
+  #n-foot button:disabled { opacity:.45; cursor:default; }
+  #n-path, #n-name, #n-gh-repo, #n-gh-owner { width:100%; box-sizing:border-box; margin-top:2px; }
+  /* Start new project wizard (2026-12-07): the step bar, the name preview, GitHub, the summary */
+  .n-steps { display:flex; gap:4px; margin-bottom:10px; }
+  .n-step { flex:1 1 0; min-width:0; font-size:11px; padding:4px 6px; border-radius:6px; border:1px solid var(--border);
+            background:var(--surface-2); color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .n-step.done { color:var(--text-2); cursor:pointer; }
+  .n-step.done:hover { border-color:var(--accent); }
+  .n-step.cur { border-color:var(--accent); color:var(--accent-text); background:var(--accent-bg); }
+  .n-step:disabled { cursor:default; }
+  .n-np-preview, .n-np-summary { font-size:12px; color:var(--text-2); line-height:1.6; margin-top:6px; overflow-wrap:anywhere; }
+  .n-np-preview b, .n-np-summary b { color:var(--text-strong); font-weight:600; }
+  .n-np-check { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-2); margin:8px 0 2px; cursor:pointer; }
+  .n-np-hint { font-size:12px; color:var(--muted); margin-top:8px; overflow-wrap:anywhere; }
+  .n-np-hint:empty, .n-np-err:empty { display:none; }
+  .n-np-err { font-size:12px; color:var(--danger); margin-top:8px; overflow-wrap:anywhere; }
+  .n-vis { display:flex; gap:16px; font-size:12px; color:var(--text-2); margin-top:2px; }
+  .n-vis label { display:flex; align-items:center; gap:5px; cursor:pointer; }
   .n-modes { display:flex; gap:6px; margin-bottom:8px; }
   .n-mode { flex:1; background:var(--surface-2); color:var(--text-2); border:1px solid var(--border);
             border-radius:8px; font-size:12px; padding:6px 10px; cursor:pointer; }
@@ -16061,51 +16207,85 @@ local HTML = [[
         <button id="n-mode-existing" class="n-mode active" onclick="setMode('existing')">Open existing</button>
         <button id="n-mode-new" class="n-mode" onclick="setMode('new')">Start new project</button>
       </div>
-      <div class="s-lbl">Presets</div>
-      <div id="n-presets" class="n-recent"></div>
-      <div class="s-lbl">Built-in <span class="n-dim">— a find-only auditor for the folder below</span></div>
-      <div id="n-builtin" class="n-recent">
-        <button class="n-chip" onclick="auditSpawn()" title="Spawn a find-only auditor in the folder below: it reads the code and drives the running app in a headless browser, and can write only its findings file (~/.cc-audit/). The initial task, if any, is its focus. Findings import into My List.">🔍 Audit (find-only)</button>
+      <!-- 2026-12-07: Start new project is a 4-step wizard. data-show names the views a part shows
+           in: "existing" (Open existing), "w1".."w4" (a wizard step), "w" (every step). -->
+      <div id="n-steps" class="n-steps" data-show="w" style="display:none;"></div>
+      <div id="n-presets-grp" data-show="existing">
+        <div class="s-lbl">Presets</div>
+        <div id="n-presets" class="n-recent"></div>
+        <div class="s-lbl">Built-in <span class="n-dim">— a find-only auditor for the folder below</span></div>
+        <div id="n-builtin" class="n-recent">
+          <button class="n-chip" onclick="auditSpawn()" title="Spawn a find-only auditor in the folder below: it reads the code and drives the running app in a headless browser, and can write only its findings file (~/.cc-audit/). The initial task, if any, is its focus. Findings import into My List.">🔍 Audit (find-only)</button>
+        </div>
       </div>
-      <div class="s-lbl">Project folder (type to fuzzy-search your project roots)</div>
-      <input id="n-path" class="s-txt" placeholder="/Users/you/Programming/project" autocomplete="off"
-             oninput="onPathInput()" onkeydown="onPathKey(event)" onchange="applyLastUsed(this.value)">
-      <div id="n-suggest"></div>
-      <div id="n-newrow" style="display:none;">
-        <div class="s-lbl">New folder name (created inside the folder above)</div>
-        <input id="n-name" class="s-txt" placeholder="my-new-project">
+      <div id="n-where" data-show="existing w1">
+        <div class="s-lbl" id="n-path-lbl">Project folder (type to fuzzy-search your project roots)</div>
+        <input id="n-path" class="s-txt" placeholder="/Users/you/Programming/project" autocomplete="off"
+               oninput="onPathInput()" onkeydown="onPathKey(event)" onchange="applyLastUsed(this.value)">
+        <div id="n-suggest"></div>
+        <div class="s-lbl">Recent</div>
+        <div id="n-recent" class="n-recent"></div>
+        <div class="s-lbl">Browse</div>
+        <div id="n-crumbs" class="n-crumbs"></div>
+        <div id="n-dirs" class="n-dirs"></div>
+        <div class="n-browse-foot">
+          <button onclick="useThisFolder()">Use this folder</button>
+          <span id="n-browse-path" class="n-dim"></span>
+        </div>
       </div>
-      <div class="s-lbl">Recent</div>
-      <div id="n-recent" class="n-recent"></div>
-      <div class="s-lbl">Browse</div>
-      <div id="n-crumbs" class="n-crumbs"></div>
-      <div id="n-dirs" class="n-dirs"></div>
-      <div class="n-browse-foot">
-        <button onclick="useThisFolder()">Use this folder</button>
-        <span id="n-browse-path" class="n-dim"></span>
+      <div id="n-name-grp" data-show="w2" style="display:none;">
+        <div class="s-lbl">Project name</div>
+        <input id="n-name" class="s-txt" placeholder="my-new-project" autocomplete="off"
+               oninput="npNameInput()" onkeydown="npKey(event)">
+        <div id="n-np-preview" class="n-np-preview"></div>
       </div>
-      <div class="s-lbl">Initial task (optional)</div>
-      <textarea id="n-task" class="s-area"></textarea>
-      <label class="s-row" style="margin-top:8px;">Open in
-        <select id="n-editor">
-          <option value="terminal">Terminal</option>
-          <option value="kitty">Kitty</option>
-          <option value="vscode">VS Code</option>
-          <option value="cursor">Cursor</option>
-        </select>
-      </label>
-      <label class="s-row">Permission mode
-        <select id="n-permmode">
-          <option value="">Default</option>
-          <option value="plan">Plan</option>
-          <option value="acceptEdits">Accept edits</option>
-          <option value="bypassPermissions">Automate (bypass)</option>
-        </select>
-      </label>
+      <div id="n-gh-grp" data-show="w3" style="display:none;">
+        <label class="n-np-check"><input type="checkbox" id="n-gh-on" onchange="npGhToggle()"> Create a GitHub repo</label>
+        <div id="n-gh-status" class="n-np-hint"></div>
+        <div id="n-gh-fields">
+          <div class="s-lbl">Owner</div>
+          <select id="n-gh-owner" onchange="npOwnerPick()"></select>
+          <div class="s-lbl">Repo name</div>
+          <input id="n-gh-repo" class="s-txt" autocomplete="off" oninput="npRepoInput()" onkeydown="npKey(event)">
+          <div class="s-lbl">Visibility</div>
+          <div class="n-vis">
+            <label><input type="radio" name="n-gh-vis" id="n-gh-private" value="private" onchange="npVisPick()"> Private</label>
+            <label><input type="radio" name="n-gh-vis" id="n-gh-public" value="public" onchange="npVisPick()"> Public</label>
+          </div>
+        </div>
+      </div>
+      <div id="n-np-sum-grp" data-show="w4" style="display:none;">
+        <div class="s-lbl">Create project will</div>
+        <div id="n-np-summary" class="n-np-summary"></div>
+        <label class="n-np-check"><input type="checkbox" id="n-np-pm" onchange="npPmToggle()"> Scope it first with /pm init</label>
+      </div>
+      <div id="n-launch" data-show="existing w4">
+        <div class="s-lbl">Initial task (optional)</div>
+        <textarea id="n-task" class="s-area"></textarea>
+        <label class="s-row" style="margin-top:8px;">Open in
+          <select id="n-editor" onchange="npTouch()">
+            <option value="terminal">Terminal</option>
+            <option value="kitty">Kitty</option>
+            <option value="vscode">VS Code</option>
+            <option value="cursor">Cursor</option>
+          </select>
+        </label>
+        <label class="s-row">Permission mode
+          <select id="n-permmode">
+            <option value="">Default</option>
+            <option value="plan">Plan</option>
+            <option value="acceptEdits">Accept edits</option>
+            <option value="bypassPermissions">Automate (bypass)</option>
+          </select>
+        </label>
+      </div>
+      <div id="n-np-msg" class="n-np-hint" data-show="w" style="display:none;"></div>
     </div>
     <div id="n-foot">
-      <button id="n-spawn" onclick="submitNew()">Spawn</button>
-      <button onclick="savePreset()" title="Save the current folder + editor + mode as a one-click preset">Save as preset</button>
+      <button id="n-spawn" data-show="existing" onclick="submitNew()">Spawn</button>
+      <button id="n-preset" data-show="existing" onclick="savePreset()" title="Save the current folder + editor + mode as a one-click preset">Save as preset</button>
+      <button id="n-back" data-show="w" style="display:none;" onclick="npBack()">Back</button>
+      <button id="n-next" data-show="w" style="display:none;" onclick="npNext()">Next</button>
       <button onclick="closeNew()">Cancel</button>
     </div>
   </div>
@@ -18657,19 +18837,278 @@ local HTML = [[
     var browsePath = "";        // folder currently shown in the browser
     var newMode = "existing";
     function openNew(){ send("open-new"); }
-    function closeNew(){ document.getElementById("newsession").classList.remove("show"); }
+    function closeNew(){
+      // closing while a project is being made: it is still made, but no session starts (Lua says so)
+      if(NP && NP.creating) send("np-cancel");
+      NP = null;
+      document.getElementById("newsession").classList.remove("show");
+    }
 
     function setMode(m){
       newMode = m;
       document.getElementById("n-mode-existing").classList.toggle("active", m === "existing");
       document.getElementById("n-mode-new").classList.toggle("active", m === "new");
-      document.getElementById("n-newrow").style.display = (m === "new") ? "block" : "none";
+      if(m === "new"){
+        if(!NP) NP = npFresh(npParentNow());
+        if(!NP.owners) send("np-owners");   // ask gh now, while he picks a folder
+      }
+      npRender();
+    }
+
+    // ---- Start new project: a 4-step wizard (2026-12-07) --------------------
+    // Adam asked for where the folder goes, its name, and a GitHub repo under his account by default
+    // or one of his orgs. Lua decides every rule: np-check (core.newProjectCheck) as he types,
+    // np-owners (cc-newproject.sh owners, kept a while) and np-create (cc-newproject.sh create, then
+    // the session). This only shows the steps; every value reaches the page as text.
+    var NP_STEPS = ["Where", "Name", "GitHub", "Start"];
+    var NP = null, npTimer = null;
+    function npFresh(parent){
+      return { step:1, parent:parent || "", name:"", seq:0, check:null, gh:true, owner:"", repo:"",
+               repoEdited:false, vis:"private", owners:null, pm:true, creating:false, err:"", createId:"" };
+    }
+    function npView(mode, step){
+      return mode === "new" ? "w" + step : "existing";
+    }
+    function npShows(tokens, view){
+      var t = String(tokens || "").split(/\s+/);
+      return t.indexOf(view) >= 0 || (view.charAt(0) === "w" && t.indexOf("w") >= 0);
+    }
+    // his account first, then his orgs; an org he can't create repos in is listed, disabled
+    function npOwnerOptions(o){
+      if(!o || !o.ok || !o.user) return [];
+      var out = [{ value:o.user, label:o.user + " (you)", disabled:false, priv:true, pub:true }];
+      (Array.isArray(o.orgs) ? o.orgs : []).forEach(function(g){
+        if(!g || !g.login) return;
+        var no = g.canCreate === false;
+        out.push({ value:g.login, label:g.login + (no ? " — you can't create repos here" : ""), disabled:no,
+                   priv:!no && g.canPrivate !== false, pub:!no && g.canPublic !== false });
+      });
+      return out;
+    }
+    function npOwnerOf(st){
+      var opts = npOwnerOptions(st && st.owners);
+      for(var i = 0; i < opts.length; i++){ if(opts[i].value === st.owner) return opts[i]; }
+      return null;
+    }
+    function npWantsRepo(st){
+      return !!(st && st.gh && st.owners && st.owners.ok);
+    }
+    // may he go on from this step? { ok, why } -- why only when there is something to say
+    function npCanNext(st){
+      if(!st || st.creating) return { ok:false };
+      var c = st.check, fresh = !!(c && c.seq === st.seq);
+      if(st.step === 1){
+        var p = String(st.parent || "").trim();
+        if(!p) return { ok:false, why:"Pick the folder the project goes in" };
+        if(p.charAt(0) !== "/" && p.charAt(0) !== "~") return { ok:false, why:"Pick an absolute folder: a Recent chip, a suggestion, or Browse" };
+        return { ok:true };
+      }
+      if(st.step === 2){
+        if(!String(st.name || "").trim() || !fresh) return { ok:false };
+        return c.ok ? { ok:true } : { ok:false, why:c.why || "" };
+      }
+      if(st.step === 3){
+        if(!st.gh) return { ok:true };
+        if(!st.owners) return { ok:false, why:"Checking your GitHub access…" };
+        if(!st.owners.ok) return { ok:true };
+        var ow = npOwnerOf(st);
+        if(!ow) return { ok:false, why:"Pick an account or org for the repo" };
+        if(ow.disabled) return { ok:false, why:"You can't create repos in " + ow.value };
+        if(!fresh) return { ok:false };
+        if(c.repoWhy) return { ok:false, why:c.repoWhy };
+        if(st.vis === "public" ? !ow.pub : !ow.priv) return { ok:false, why:ow.value + " doesn't allow " + st.vis + " repos" };
+        return { ok:true };
+      }
+      return { ok:true };
+    }
+    // what Create project will do, as [label, text] lines
+    function npSummary(st, editorLabel){
+      var c = st.check || {}, lines = [];
+      lines.push(["Folder", c.dir || ""]);
+      lines.push(["Git", "a first commit on main: README.md, .gitignore, .gitattributes"]);
+      lines.push(["GitHub", npWantsRepo(st) ? (st.vis + " repo " + st.owner + "/" + st.repo) : "no repo"]);
+      lines.push(["Then", "opens in " + (editorLabel || "your editor") + (st.pm ? " and starts on /pm init" : "")]);
+      return lines;
+    }
+    function npCreatePayload(st, task, editor, permMode){
+      return { id:st.createId || "", parent:st.parent, name:st.name,
+               github:npWantsRepo(st) ? { owner:st.owner, repo:st.repo, visibility:st.vis } : null,
+               pm:!!st.pm, task:task || "", editor:editor || "", permMode:permMode || "" };
+    }
+    function npParentNow(){
+      var el = document.getElementById("n-path");
+      return String((el && el.value) || "").trim() || browsePath || "";
+    }
+    function npTouch(){ if(newMode === "new" && NP) npRender(); }
+    function npCheckNow(){
+      if(!NP) return;
+      NP.seq++;
+      send("np-check", "", JSON.stringify({ seq:NP.seq, parent:NP.parent, name:NP.name, repo:NP.repoEdited ? NP.repo : "" }));
+    }
+    function npCheckSoon(){
+      if(npTimer) clearTimeout(npTimer);
+      npTimer = setTimeout(npCheckNow, 120);
+    }
+    // Lua's answers
+    function ccNpCheck(c){
+      if(!NP || !c || c.seq !== NP.seq) return;
+      NP.check = c;
+      if(!NP.repoEdited) NP.repo = c.repo || "";
+      npRender();
+    }
+    function ccNpOwners(o){
+      if(!NP) return;
+      NP.owners = (o && typeof o === "object") ? o : { ok:false, why:"no answer from gh" };
+      if(!NP.owners.ok) NP.gh = false;
+      else if(!npOwnerOf(NP)) NP.owner = NP.owners.user;
+      npVisFit();
+      npRender();
+    }
+    function ccNpResult(r){
+      if(!NP || !r || String(r.id || "") !== String(NP.createId || "")) return;
+      NP.creating = false;
+      if(r.ok){ NP = null; closeNew(); return; }
+      NP.err = r.why || "The project wasn't made";
+      if(r.step >= 1 && r.step <= 4) NP.step = r.step;
+      npRender();
+    }
+    // an owner that allows only public never flips a private repo public on its own: he picks it
+    function npVisFit(){
+      var ow = npOwnerOf(NP);
+      if(ow && NP.vis === "public" && !ow.pub && ow.priv) NP.vis = "private";
+    }
+    function npNameInput(){
+      if(!NP) return;
+      NP.name = document.getElementById("n-name").value || "";
+      NP.err = "";
+      npCheckSoon(); npRender();
+    }
+    function npRepoInput(){
+      if(!NP) return;
+      var v = String(document.getElementById("n-gh-repo").value || "").trim();
+      NP.repoEdited = v !== "";
+      NP.repo = v;
+      NP.err = "";
+      npCheckSoon(); npRender();
+    }
+    function npGhToggle(){ if(!NP) return; NP.gh = !!document.getElementById("n-gh-on").checked; NP.err = ""; npRender(); }
+    function npOwnerPick(){ if(!NP) return; NP.owner = document.getElementById("n-gh-owner").value; npVisFit(); NP.err = ""; npRender(); }
+    function npVisPick(){ if(!NP) return; NP.vis = document.getElementById("n-gh-public").checked ? "public" : "private"; NP.err = ""; npRender(); }
+    function npPmToggle(){ if(!NP) return; NP.pm = !!document.getElementById("n-np-pm").checked; npRender(); }
+    function npKey(e){ if(e.key === "Enter"){ e.preventDefault(); npNext(); } }
+    function npOwnersRetry(){ if(!NP) return; NP.owners = null; NP.gh = true; send("np-owners", "force"); npRender(); }
+    function npBack(){ if(!NP || NP.creating || NP.step <= 1) return; NP.step--; NP.err = ""; npRender(); }
+    function npGo(n){ if(!NP || NP.creating || n >= NP.step) return; NP.step = n; NP.err = ""; npRender(); }
+    function npNext(){
+      if(!NP) return;
+      if(NP.step === 1) NP.parent = npParentNow();
+      if(!npCanNext(NP).ok) return;
+      NP.err = "";
+      if(NP.step < 4){
+        NP.step++;
+        if(NP.step === 2){ npCheckNow(); setTimeout(function(){ var el = document.getElementById("n-name"); if(el) el.focus(); }, 0); }
+        if(NP.step === 3){ if(!NP.owners) send("np-owners"); npCheckNow(); }
+        npRender();
+        return;
+      }
+      NP.creating = true;
+      NP.createId = String(Date.now());
+      npRender();
+      send("np-create", "", JSON.stringify(npCreatePayload(NP, String(document.getElementById("n-task").value || "").trim(),
+        document.getElementById("n-editor").value, document.getElementById("n-permmode").value)));
+    }
+    function npLine(box, label, text){
+      var row = document.createElement("div"), b = document.createElement("b");
+      b.textContent = label + ": ";
+      row.appendChild(b);
+      row.appendChild(document.createTextNode(String(text)));
+      box.appendChild(row);
+    }
+    function npRender(){
+      var view = npView(newMode, NP ? NP.step : 1);
+      var els = document.querySelectorAll("#newsession [data-show]");
+      for(var i = 0; i < els.length; i++){
+        els[i].style.display = npShows(els[i].getAttribute("data-show"), view) ? "" : "none";
+      }
+      document.getElementById("n-path-lbl").textContent = (newMode === "new")
+        ? "Where does it go? The project's folder is made inside this one (type to fuzzy-search)"
+        : "Project folder (type to fuzzy-search your project roots)";
+      if(newMode !== "new" || !NP) return;
+      if(NP.step === 1) NP.parent = npParentNow();
+      var bar = document.getElementById("n-steps");
+      bar.textContent = "";
+      NP_STEPS.forEach(function(label, k){
+        var n = k + 1, b = document.createElement("button");
+        b.type = "button";
+        b.className = "n-step" + (n === NP.step ? " cur" : (n < NP.step ? " done" : ""));
+        b.textContent = n + " · " + label;
+        b.disabled = !(n < NP.step) || NP.creating;
+        b.onclick = function(){ npGo(n); };
+        bar.appendChild(b);
+      });
+      npRenderName();
+      npRenderGithub();
+      npRenderSummary();
+      var can = npCanNext(NP), nx = document.getElementById("n-next");
+      nx.textContent = NP.creating ? "Creating…" : (NP.step === 4 ? "Create project" : "Next");
+      nx.disabled = !can.ok;
+      document.getElementById("n-back").disabled = NP.step === 1 || NP.creating;
+      var msg = document.getElementById("n-np-msg");
+      msg.textContent = NP.err || (can.ok ? "" : (can.why || ""));
+      msg.className = NP.err ? "n-np-err" : "n-np-hint";
+    }
+    function npRenderName(){
+      var inp = document.getElementById("n-name");
+      if(document.activeElement !== inp && inp.value !== NP.name) inp.value = NP.name;
+      var pv = document.getElementById("n-np-preview"), c = NP.check;
+      pv.textContent = "";
+      if(!(c && c.dir && String(NP.name).trim())) return;
+      npLine(pv, "Folder", c.dir + (c.folder === "empty" ? " (already there, empty)" : ""));
+      npLine(pv, "GitHub repo name", c.repo || "—");
+    }
+    function npRenderGithub(){
+      var o = NP.owners, on = document.getElementById("n-gh-on"), st = document.getElementById("n-gh-status");
+      var off = !!(o && !o.ok);
+      on.checked = !!NP.gh && !off;
+      on.disabled = off || NP.creating;
+      st.textContent = "";
+      if(off){
+        st.appendChild(document.createTextNode("No GitHub repo: " + (o.why || "gh can't be used here") + " "));
+        var r = document.createElement("button");
+        r.type = "button"; r.className = "n-chip"; r.textContent = "Retry"; r.onclick = npOwnersRetry;
+        st.appendChild(r);
+      }
+      document.getElementById("n-gh-fields").style.display = (NP.gh && o && o.ok) ? "" : "none";
+      var sel = document.getElementById("n-gh-owner"), opts = npOwnerOptions(o), sig = JSON.stringify(opts);
+      if(sel.getAttribute("data-sig") !== sig){
+        sel.textContent = "";
+        opts.forEach(function(op){
+          var e = document.createElement("option");
+          e.value = op.value; e.textContent = op.label; e.disabled = op.disabled;
+          sel.appendChild(e);
+        });
+        sel.setAttribute("data-sig", sig);
+      }
+      if(sel.value !== NP.owner) sel.value = NP.owner;
+      var repo = document.getElementById("n-gh-repo");
+      if(document.activeElement !== repo && repo.value !== NP.repo) repo.value = NP.repo;
+      var ow = npOwnerOf(NP), pv = document.getElementById("n-gh-private"), pb = document.getElementById("n-gh-public");
+      pv.checked = NP.vis !== "public"; pb.checked = NP.vis === "public";
+      pv.disabled = !!(ow && !ow.priv); pb.disabled = !!(ow && !ow.pub);
+    }
+    function npRenderSummary(){
+      var box = document.getElementById("n-np-summary"), ed = document.getElementById("n-editor");
+      var opt = ed.options[ed.selectedIndex];
+      box.textContent = "";
+      npSummary(NP, opt ? opt.textContent : ed.value).forEach(function(l){ npLine(box, l[0], l[1]); });
+      document.getElementById("n-np-pm").checked = !!NP.pm;
     }
     // Lua pushes config + recent dirs + the initial folder listing.
     var PRESETS = [];            // saved spawn presets (roadmap #4a)
     var LAST_BY_PROJECT = {};    // folder -> {editor, permMode} recall
     function showNew(cfg, recent, browse, presetState){
       cfg = cfg || {};
+      NP = null;
       setMode("existing");
       document.getElementById("n-path").value = "";
       document.getElementById("n-name").value = "";
@@ -18750,6 +19189,7 @@ local HTML = [[
     // pure cc-core. Arrow keys + Enter pick; Escape hides.
     var sugTimer = null, sugItems = [], sugSel = -1;
     function onPathInput(){
+      npTouch();
       if(sugTimer) clearTimeout(sugTimer);
       var q = document.getElementById("n-path").value || "";
       if(q.trim().length < 2 || q.charAt(0) === "/"){ hideSuggest(); return; }  // absolute paths browse, not search
@@ -18774,9 +19214,14 @@ local HTML = [[
       hideSuggest();
       applyLastUsed(p);
       browseTo(p);
+      npTouch();
     }
     function onPathKey(e){
-      if(!sugItems.length) return;
+      if(!sugItems.length){
+        // the wizard's Where step: Return goes on, as Next does
+        if(e.key === "Enter" && newMode === "new"){ e.preventDefault(); npNext(); }
+        return;
+      }
       if(e.key === "ArrowDown" || e.key === "ArrowUp"){
         e.preventDefault();
         sugSel = (e.key === "ArrowDown") ? Math.min(sugSel + 1, sugItems.length - 1) : Math.max(sugSel - 1, 0);
@@ -18835,6 +19280,7 @@ local HTML = [[
         var e = document.createElement("div"); e.className = "n-dir n-dim"; e.textContent = "(no subfolders)";
         box.appendChild(e);
       }
+      npTouch();   // the wizard's Where step follows the folder being browsed
     }
     function crumbsFor(path){
       var out = [{ name:"/", path:"/" }], acc = "";
@@ -18845,23 +19291,18 @@ local HTML = [[
       if(!base || base === "/") return "/" + name;
       return base.replace(/\/+$/, "") + "/" + name;
     }
-    function useThisFolder(){ document.getElementById("n-path").value = browsePath; }
-    function pickRecent(dir){ document.getElementById("n-path").value = dir; applyLastUsed(dir); browseTo(dir); }
+    function useThisFolder(){ document.getElementById("n-path").value = browsePath; npTouch(); }
+    function pickRecent(dir){ document.getElementById("n-path").value = dir; applyLastUsed(dir); browseTo(dir); npTouch(); }
+    // Open existing's Spawn (2026-12-07: Start new project is the wizard's npNext, never this)
     function submitNew(){
       var path = (document.getElementById("n-path").value || "").trim();
       // Browsed to a folder but never clicked "Use this folder"? Use it anyway —
       // an empty path otherwise silently falls back to the native prompts.
       if(!path && browsePath){ path = browsePath; }
-      if(newMode === "new" && !(document.getElementById("n-name").value || "").trim()){
-        alert("Name the new project folder first (it's created inside " + (path || "the chosen folder") + ").");
-        return;
-      }
-      var name = (document.getElementById("n-name").value || "").trim();
       var task = (document.getElementById("n-task").value || "").trim();
       var editor = document.getElementById("n-editor").value;
-      var payload = { a:"spawn", v:"", text:task, img:"", mode:newMode, editor:editor,
+      var payload = { a:"spawn", v:"", text:task, img:"", mode:"existing", editor:editor, dir:path,
                       permMode: document.getElementById("n-permmode").value };
-      if(newMode === "new"){ payload.parent = path; payload.name = name; } else { payload.dir = path; }
       try { window.webkit.messageHandlers.cc.postMessage(JSON.stringify(payload)); } catch(e){ console.log("spawn send error", e); }
       closeNew();
     }

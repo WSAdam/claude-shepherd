@@ -571,6 +571,15 @@ echo ""
 echo "== bash: a new project -- the owners a repo can go under, the folder, its first commit on main and its repo pushed; a taken name, an unreachable GitHub or a folder with files refuses before anything is made (cc-newproject.sh, fake gh) =="
 bash "$DIR/newproject.test.sh" || fail=1
 echo ""
+echo "== lua: Start new project's wizard, Lua side -- the check as he types (a stat, no process), the owners and the create in background tasks, one create at a time, the session started on /pm init in the new folder, a refusal starting nothing, a closed dialog starting no session (behavioral, stubbed hs running the real script against a fake gh) =="
+HOME="$(mktemp -d)" lua "$DIR/new-project-panel.test.lua" || fail=1
+echo ""
+echo "== node: Start new project's wizard logic -- which fields show at each step, when Next is allowed, the owner list, the summary, what Create sends (behavioral, runs the shipped functions) =="
+node "$DIR/new-project-wizard.test.js" || fail=1
+echo ""
+echo "== node: Start new project's wizard walked in a real browser -- the four steps, Lua's answers, a refusal back to its step, gh signed out, nothing overflowing at 380px (real browser) =="
+node "$DIR/new-project-wizard.browser.test.js" || fail=1
+echo ""
 echo "== lua: Run selected -- a run of what can run, each item's tab opened with its brief typed in (never a key), the box or its own session's report, Adam's checkmark by the run, one run per repo, live-run / Stop (behavioral, stubbed hs) =="
 HOME="$(mktemp -d)" lua "$DIR/worklist-runner.test.lua" || fail=1
 echo ""

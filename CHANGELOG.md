@@ -4,6 +4,25 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-07 — Start new project is a wizard, with a GitHub repo
+
+- **Start new project** in the New session dialog is now four steps: **Where** (the folder the
+  project goes in), **Name** (with the folder and the GitHub repo name it will get, checked as you
+  type), **GitHub** (on by default, under your own account, or pick one of your orgs; private
+  unless you pick public) and **Start** (a summary, the launch options, and **Scope it first**,
+  which starts the session on `/pm init`).
+- `cc-newproject.sh` does the work: a folder with `README.md`, `.gitignore` and `.gitattributes`,
+  a first commit on `main`, then `gh repo create` and a push. A taken repo name, an unreachable
+  GitHub or a folder that already has files refuses **before anything is made**, and the wizard goes
+  back to the step to fix. If the repo can't be made after the folder was, the session still starts
+  and a toast says why.
+- The owners come from `gh` (the account it's signed in as, then the orgs you're an active member
+  of); an org that doesn't let you create repos is listed but can't be picked. Without `gh`, or
+  signed out, the GitHub step says so and the project is made without a repo.
+- Fixed: a working session's card read **Heads-up** when an old merge request of its had landed
+  outside Shepherd. An acknowledge-only merge notice no longer takes a working card's word; it shows
+  once the turn ends.
+
 ## 2026-12-05 — The project plan and `/pm`
 
 - New (Adam: "I do not have a project manager"): the **`/pm` skill** does that job on the repo a

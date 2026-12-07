@@ -770,8 +770,12 @@ do
   check("spawn-pin: cold-start restores the user's clipboard after the task paste",
         src:find("local prevClip = hs.pasteboard.readString()", 1, true) ~= nil
         and src:find("if prevClip then pcall(function() hs.pasteboard.setContents(prevClip) end) end", 1, true) ~= nil)
-  check("spawn-pin: new-project flag threaded from the modal (mode == new)",
-        src:find("agentOpts, mode == \"new\")", 1, true) ~= nil)
+  -- 2026-12-07 REQUIREMENT CHANGE: a new project comes from the Start new project wizard (np-create,
+  -- FX.npCreate), not the modal's spawn, so the cold-start flag is threaded from there now.
+  check("spawn-pin: new-project flag threaded from the wizard's create (FX.npCreate)",
+        src:find("FX.spawnSession(editor, r.dir, core.newProjectTask(p.pm == true, p.task), permMode, nil, nil, true)", 1, true) ~= nil)
+  check("spawn-pin: Open existing's spawn is never a cold start",
+        src:find("      nil, agentOpts, false)", 1, true) ~= nil)
   -- CLI-tools inventory (review of a4bef0c): the absolute-path install rule lives ONCE in
   -- core.isInstalledPath; FX.cliToolStatus calls it and keeps hs.fs.attributes on top (the
   -- on-disk existence check pure core can't do). The prefix gate must precede the stat.
@@ -954,7 +958,7 @@ do
   check("l1-pin: opts.appendSystemPrompt threaded", src:find("opts.appendSystemPrompt = agentOpts.appendSystemPrompt", 1, true) ~= nil)
   check("l1-pin: opts.mcpConfigPath threaded", src:find("opts.mcpConfigPath = agentOpts.mcpConfigPath", 1, true) ~= nil)
   -- 2026-11-19: the provider argument is nil now (the dialog's provider choice was removed)
-  check("l1-pin: spawn passes agentOpts", src:find("      nil, agentOpts, mode == \"new\")", 1, true) ~= nil)
+  check("l1-pin: spawn passes agentOpts", src:find("      nil, agentOpts, false)", 1, true) ~= nil)
   check("l1-pin: spawn_agent ledger event (the audit preset)", src:find('type = "spawn_agent"', 1, true) ~= nil)
 end
 
