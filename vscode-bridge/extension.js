@@ -1,10 +1,11 @@
 // extension.js - the Shepherd bridge: runs inside this VS Code window's extension host
 // (the same process as the window's Claude tabs, so process.pid == Shepherd's
 // host_window) and lets Shepherd close ONE Claude tab by name, or bring it to the front
-// (select), with no keystrokes.
+// (select), tag the next one to open as a batch unit's (expect), or open an empty one for a
+// unit without the window coming forward (open, 0.7.0) -- with no keystrokes.
 //
 //   <dir>/<pid>.json        registry: this window's Claude tabs (on change + every 15s)
-//   <dir>/<pid>.in/<id>.json   commands from Shepherd ("close" or "select", both by name)
+//   <dir>/<pid>.in/<id>.json   commands from Shepherd (close/select by name or unit; expect/open by unit)
 //   <dir>/<pid>.out/<id>.json  results for Shepherd
 //
 // <dir> is ~/.claude/cc-bridge (CC_BRIDGE_DIR overrides it for tests).
@@ -159,6 +160,28 @@ async function processInbox() {
         expecting = { unit: v.cmd.unit, until: Date.now() + EXPECT_MS };
         log("🔍 expecting a new Claude tab for unit " + v.cmd.unit);
         answer(id, { ok: true });
+        continue;
+      }
+      if (v.cmd.op === "open") {
+        // 2026-12-08 (Adam's call): a batch unit's tab is opened HERE, so its window never has to
+        // come to the front (the Claude extension's URI opens a tab only in the active window).
+        // A new, empty tab -- the unit's task arrives by message -- tagged the way expect tags one.
+        if (snapshot().some((t) => t.unit === v.cmd.unit)) {
+          log("⚠️ didn't open a tab for unit " + v.cmd.unit + ": it already has one here");
+          answer(id, { ok: false, reason: "unit " + v.cmd.unit + " already has a Claude tab in this window" });
+          continue;
+        }
+        expecting = { unit: v.cmd.unit, until: Date.now() + EXPECT_MS };
+        try {
+          await vscode.commands.executeCommand(lib.CLAUDE_OPEN_CMD);
+          log("✅ opened a Claude tab for unit " + v.cmd.unit);
+          answer(id, { ok: true });
+          scheduleWrite();
+        } catch (e) {
+          if (expecting && expecting.unit === v.cmd.unit) expecting = null;
+          log("❌ couldn't open a Claude tab for unit " + v.cmd.unit + ": " + e.message);
+          answer(id, { ok: false, reason: "couldn't open a Claude tab: " + e.message });
+        }
         continue;
       }
       const pick = v.cmd.unit ? lib.pickUnit(snapshot(), v.cmd.unit)

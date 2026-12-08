@@ -560,6 +560,91 @@ do
   alerts = {}
 end
 
+-- ---- a unit's tab opened by its window's own bridge (2026-12-08) ----
+-- 2026-12-08 (Adam): approving parallel batches and switching to something else, each unit's tab
+-- pulled its VS Code window to the front while he typed -- the Claude extension's URI opens a tab
+-- only in the ACTIVE window, so FX.openClaudeTab focused it first. Bridge 0.7.0 opens it instead.
+do
+  write(FD .. "/b11.json", json.encode({ v = 1, id = "b11", nonce = "n-b11", driver = { session_id = "drv", pid = "4242", name = "A-drv" },
+    repo = "/r/A", commonDir = "/r/A/.git", title = "Quiet tabs", mergeWhenGreen = false, at = os.time(), phase = "approved",
+    units = { { type = "feat", slug = "mu", task = "Add mu.", branch = "feat/mu" },
+              { type = "feat", slug = "nu", task = "Add nu.", branch = "feat/nu" },
+              { type = "feat", slug = "xi", task = "Add xi.", branch = "feat/xi" } } }))
+  write(FD .. "/b11.state.json", json.encode({ grant = { approved = true, grantMerge = false, at = os.time() }, units = {} }))
+  fx._fleetState.b11 = nil
+  local function inbox()
+    local out, p = {}, io.popen('ls -1 "' .. BR .. '/701.in" 2>/dev/null')
+    if p then for n in p:lines() do out[#out + 1] = decoded(BR .. "/701.in/" .. n) or {} end; p:close() end
+    return out
+  end
+  local function request(slug)
+    write(FD .. "/b11.tab-" .. slug .. ".json", json.encode({ v = 1, batch = "b11", slug = slug, session_id = "drv", nonce = "t-" .. slug, at = os.time() }))
+    tick()
+  end
+  local function bridgeAnswers(cmd, body)
+    if type(cmd.id) ~= "string" then return end   -- nothing was asked of the bridge
+    body.v, body.id, body.at = 1, cmd.id, os.time()
+    write(BR .. "/701.out/" .. cmd.id .. ".json", json.encode(body))
+    quiet(function() fx.tabBridgePollResults() end)
+  end
+  local function answerFor(slug)
+    local a = decoded(FD .. "/b11.tab-" .. slug .. ".answer")
+    os.remove(FD .. "/b11.tab-" .. slug .. ".answer"); os.remove(FD .. "/b11.tab-" .. slug .. ".json")
+    os.execute('rm -f "' .. BR .. '/701.in/"*')
+    return a
+  end
+  write(BR .. "/701.json", json.encode({ v = 1, pid = 701, version = "0.7.0", folders = { "/r/A" }, tabs = {}, at = os.time() }))
+  os.execute('rm -f "' .. BR .. '/701.in/"*')
+  local before = #opened
+  request("mu")
+  local cmds = inbox()
+  local open = cmds[1] or {}
+  check("a window on bridge 0.7.0: the unit's tab is asked of its bridge, not opened by bringing the window forward",
+        #opened == before and #cmds == 1 and open.op == "open")
+  check("...for that unit, with no label and nothing to type  (unit=" .. tostring(open.unit) .. ")",
+        open.unit == "b11:mu" and open.label == nil and open.prompt == nil)
+  -- a session that starts before the bridge has said the tab opened is not the unit's
+  write(SD .. "/5400.json", json.encode({ pid = 5400, sessionId = "early", name = "A-early", cwd = "/r/A" }))
+  quiet(function() fx.fleetTabPoll("b11", "mu") end)
+  check("...and no session is taken for it before the bridge says the tab opened", read(FD .. "/b11.tab-mu.answer") == nil)
+  os.remove(SD .. "/5400.json")
+  bridgeAnswers(open, { ok = true })
+  write(SD .. "/5401.json", json.encode({ pid = 5401, sessionId = "u-mu", name = "A-mu", cwd = "/r/A" }))
+  quiet(function() fx.fleetTabPoll("b11", "mu") end)
+  local am = answerFor("mu")
+  check("once it has, the new session is the unit's, as before", am and am.ok == true and am.name == "A-mu" and am.nonce == "t-mu")
+
+  request("nu")
+  local refuse = inbox()[1] or {}
+  bridgeAnswers(refuse, { ok = false, reason = "couldn't open a Claude tab: command 'claude-vscode.editor.open' not found" })
+  quiet(function() fx.fleetTabPoll("b11", "nu") end)
+  local an = answerFor("nu")
+  check("a bridge that couldn't open the tab: the driver is told why  (" .. tostring(an and an.reason) .. ")",
+        an and an.ok == false and tostring(an.reason):find("not found", 1, true) ~= nil)
+  check("...and the window was never brought forward for it", #opened == before)
+
+  -- a window not reloaded since the bridge update still comes forward, but only once Adam pauses
+  write(BR .. "/701.json", json.encode({ v = 1, pid = 701, version = "0.6.0", folders = { "/r/A" }, tabs = {}, at = os.time() }))
+  request("xi")
+  local ox = opened[#opened] or {}
+  check("a window on an older bridge opens the tab by bringing it forward, waiting for Adam to pause first",
+        #opened == before + 1 and ox.waitIdle == true)
+  check("...with the expect sent as before", (function() for _, c in ipairs(inbox()) do if c.op == "open" then return false end end return true end)())
+  -- the wait itself: nothing moves while Adam is typing, and it goes once he has paused
+  local core = rawget(_G, "__ccDashboard").core
+  local IDLE = 0.2
+  rawset(hs, "host", { idleTime = function() return IDLE end })
+  local ran = 0
+  quiet(function() fx.whenIdle(function() ran = ran + 1 end) end)
+  check("while Adam is typing (0.2s since his last key), the window isn't brought forward yet", ran == 0)
+  IDLE = core.TAB_IDLE_NEED + 1
+  quiet(function() fx.whenIdle(function() ran = ran + 1 end) end)
+  check("once he has paused, it is", ran == 1)
+  rawset(hs, "host", nil)
+  quiet(function() fx.batchStop("drv", "b11") end)
+  os.execute('rm -f "' .. BR .. '/701.in/"*')
+end
+
 -- ---- a batch's files are read when they change, not on every tick (2026-09-30) ----
 -- 2026-09-30: FX.readFleet read and parsed every proposal in the folder each tick -- finished
 -- batches too, which stay a week -- and every unit of every batch cost a failed open for a tab

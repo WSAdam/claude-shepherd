@@ -860,7 +860,7 @@ Shepherd acts on a VS Code session by focusing its *window*, and keys land in wh
 front. The **tab bridge** (a small companion extension; see
 [Install → The tab bridge](install.md#the-tab-bridge-a-companion-vs-code-extension)) lets it act on
 one tab without keystrokes. It runs in every VS Code window, has no network access, never touches
-other tabs, and has exactly three operations, each on a single match only:
+other tabs, and has exactly four operations, each on a single match only:
 
 - **close** a Claude tab: by its name (its chat title, as the tab shows it) when exactly one Claude
   tab in that window carries it, or, for a batch unit or a [checklist run](fleet.md#my-list)'s item,
@@ -871,6 +871,17 @@ other tabs, and has exactly three operations, each on a single match only:
   unit's tab is selected by its tag.
 - **expect** a tab: tag the next Claude tab that opens as a batch unit's, or as a checklist
   run's item (`<run>:<item>`).
+- **open** a batch unit's tab (bridge 0.7.0+): a new, empty Claude tab in that window, tagged as the
+  unit's, opened from inside the window so it **never comes to the front**. Nothing is typed into it;
+  the unit's task arrives by message. A unit that already has a tab there is refused, so a retried
+  request never makes two.
+
+**A unit's tab and your typing.** The Claude extension's own link opens a tab only in the window in
+front, so without the bridge Shepherd has to bring the repo's window forward first. With bridge
+0.7.0 in the repo's window, a batch's unit tabs open there in the background, and you can keep
+working elsewhere. A window still on an older bridge comes forward as before, but only after you've
+paused (no key or mouse input for 3 seconds, or a minute at most), and the window you were in gets
+the front back right after. **Developer: Reload Window** once in a repo's window to move it to 0.7.0.
 
 Each window writes its Claude tabs' names to `~/.claude/cc-bridge/<pid>.json`. Shepherd drops a
 command in `<pid>.in/` and reads the answer from `<pid>.out/`.

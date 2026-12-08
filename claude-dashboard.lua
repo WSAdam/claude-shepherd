@@ -4382,6 +4382,7 @@ end
 -- a single match -- never a keystroke. State on FX: the main chunk is at the local cap.
 FX.TAB_BRIDGE_DIR = os.getenv("CC_BRIDGE_DIR") or ((os.getenv("HOME") or "") .. "/.claude/cc-bridge")
 FX.TAB_BRIDGE_ANSWER_WAIT = 10   -- seconds before an unanswered close is withdrawn
+FX.TAB_BRIDGE_OPEN_WAIT = 30     -- an open waits on the Claude extension making its tab (2026-12-08)
 FX._tabBridgePending = {}       -- command id -> { key, hw, label, name, at }
 FX._closeTabWhy = {}         -- session key -> why its last Close couldn't go to the bridge
 
@@ -4568,6 +4569,15 @@ function FX.tabBridgePollResults()
       elseif p.op == "select" then   -- bringing a tab forward: logged, never alerted
         print("[cc-dashboard] " .. ((ok and type(res) == "table" and res.ok == true) and "✅ brought forward" or "⚠️ couldn't bring forward")
           .. " '" .. p.name .. "'s tab \"" .. p.label .. "\"" .. ((ok and type(res) == "table" and res.reason) and (": " .. tostring(res.reason)) or ""))
+      elseif p.op == "open" then     -- 2026-12-08: a batch unit's tab, opened by its window's bridge
+        local opened = ok and type(res) == "table" and res.ok == true
+        local why = (ok and type(res) == "table" and res.reason) or "no reason given"
+        if opened then
+          print("[cc-dashboard] ✅ the Shepherd tab bridge (host " .. p.hw .. ") opened " .. p.name .. "'s tab")
+        else
+          print("[cc-dashboard] ❌ the Shepherd tab bridge (host " .. p.hw .. ") didn't open " .. p.name .. "'s tab: " .. tostring(why))
+        end
+        if type(p.done) == "function" then pcall(p.done, opened, (not opened) and tostring(why) or nil) end
       elseif ok and type(res) == "table" and res.ok == true then
         print("[cc-dashboard] ✅ the Shepherd tab bridge closed '" .. p.name .. "' (tab \"" .. p.label .. "\")")
         FX.removeStatus(p.key)
@@ -4576,11 +4586,14 @@ function FX.tabBridgePollResults()
         print("[cc-dashboard] ❌ the Shepherd tab bridge didn't close '" .. p.name .. "': " .. tostring(why))
         pcall(function() FX.alert("Couldn't close " .. p.name .. "'s tab: " .. tostring(why)) end)
       end
-    elseif FX.now() - (p.at or 0) >= FX.TAB_BRIDGE_ANSWER_WAIT then
+    elseif FX.now() - (p.at or 0) >= (tonumber(p.wait) or FX.TAB_BRIDGE_ANSWER_WAIT) then
       os.remove(FX.TAB_BRIDGE_DIR .. "/" .. p.hw .. ".in/" .. id .. ".json")
       FX._tabBridgePending[id] = nil
       if p.op == "select" then
         print("[cc-dashboard] ⚠️ the tab bridge didn't answer a select for '" .. p.name .. "'")
+      elseif p.op == "open" then
+        print("[cc-dashboard] ⚠️ the Shepherd tab bridge (host " .. p.hw .. ") didn't answer the open for " .. p.name .. " -- withdrawn")
+        if type(p.done) == "function" then pcall(p.done, false, "its window's tab bridge didn't answer") end
       elseif p.op == "expect" then
         print("[cc-dashboard] ⚠️ the Shepherd tab bridge (host " .. p.hw .. ") didn't answer the expect for " .. p.name)
         pcall(function() FX.alert(p.name:gsub("^%l", string.upper) .. "'s tab won't close by itself after its merge: its window's tab bridge didn't answer") end)
@@ -4872,24 +4885,46 @@ function FX.fleetOpenTab(b, slug, req)
   -- unit's tab never opened. So the "before" snapshot is taken right before the URI goes out, and
   -- only a session that starts after it -- once the tab is confirmed open -- can be the unit's.
   local ok = false
-  pcall(function() ok = FX.openClaudeTab({ root = b.repo, editor = "vscode", prompt = "", label = "unit " .. slug, quiet = true,
-    beforeOpen = function()
+  -- 2026-12-08 (Adam's call): a window whose tab bridge can (0.7.0+) opens the unit's empty tab
+  -- itself, tagged as the unit's, so the window never comes to the front while Adam types elsewhere
+  -- (core.fleetTabRoute). Any other window comes forward as before, once he has paused (waitIdle).
+  local bridgeHost = FX.fleetRepoHost(b.repo)
+  if core.fleetTabRoute(bridgeHost and FX.tabBridgeRegistry(bridgeHost), FX.now()) == "bridge" then
+    pcall(function()
       t.before = FX.readSessions()
-      -- The unit's tab never gets a name (its task arrives by message), so the window's tab bridge
-      -- is told to EXPECT it: it tags the next Claude tab it sees open with the unit's tag. Sent
-      -- now, when the window surely exists (it may only just have been opened).
-      local host = FX.fleetRepoHost(b.repo)
-      if host then
-        local cmd = core.tabBridgeCommand("expect-" .. slug, nil, FX.now(), "expect", core.fleetUnitTag(b.id, slug))
-        FX.writeFileAtomic(FX.TAB_BRIDGE_DIR .. "/" .. host .. ".in/" .. cmd.id .. ".json", core.json.encode(cmd))
-        -- 2026-09-17: its answer is read, so a refused tag is said now, not found at merge time
-        FX.tabBridgeTrack(cmd.id, { op = "expect", hw = host, label = core.fleetUnitTag(b.id, slug), name = "unit " .. slug, at = FX.now() })
-      end
-    end,
-    onDone = function(sent, why)
-      if FX._fleetTabs[key] ~= t then return end
-      if sent then t.sent = FX.now() else t.failed = tostring(why or "the tab didn't open") end
-    end }) end)
+      local unitTag = core.fleetUnitTag(b.id, slug)
+      local cmd = core.tabBridgeCommand("open-" .. slug, nil, FX.now(), "open", unitTag)
+      FX.writeFileAtomic(FX.TAB_BRIDGE_DIR .. "/" .. bridgeHost .. ".in/" .. cmd.id .. ".json", core.json.encode(cmd))
+      FX.tabBridgeTrack(cmd.id, { op = "open", hw = bridgeHost, label = unitTag, name = "unit " .. slug, at = FX.now(),
+        wait = FX.TAB_BRIDGE_OPEN_WAIT,
+        done = function(opened, why)
+          if FX._fleetTabs[key] ~= t then return end
+          if opened then t.sent = FX.now() else t.failed = tostring(why or "its window's tab bridge didn't open it") end
+        end })
+      print("[cc-dashboard] 🔍 asked " .. b.repo .. "'s tab bridge (host " .. bridgeHost .. ") to open unit " .. slug .. "'s tab")
+      ok = true
+    end)
+  else
+    pcall(function() ok = FX.openClaudeTab({ root = b.repo, editor = "vscode", prompt = "", label = "unit " .. slug, quiet = true,
+      waitIdle = true,
+      beforeOpen = function()
+        t.before = FX.readSessions()
+        -- The unit's tab never gets a name (its task arrives by message), so the window's tab bridge
+        -- is told to EXPECT it: it tags the next Claude tab it sees open with the unit's tag. Sent
+        -- now, when the window surely exists (it may only just have been opened).
+        local host = FX.fleetRepoHost(b.repo)
+        if host then
+          local cmd = core.tabBridgeCommand("expect-" .. slug, nil, FX.now(), "expect", core.fleetUnitTag(b.id, slug))
+          FX.writeFileAtomic(FX.TAB_BRIDGE_DIR .. "/" .. host .. ".in/" .. cmd.id .. ".json", core.json.encode(cmd))
+          -- 2026-09-17: its answer is read, so a refused tag is said now, not found at merge time
+          FX.tabBridgeTrack(cmd.id, { op = "expect", hw = host, label = core.fleetUnitTag(b.id, slug), name = "unit " .. slug, at = FX.now() })
+        end
+      end,
+      onDone = function(sent, why)
+        if FX._fleetTabs[key] ~= t then return end
+        if sent then t.sent = FX.now() else t.failed = tostring(why or "the tab didn't open") end
+      end }) end)
+  end
   if not ok then t.failed = "Shepherd couldn't start opening the tab" end
   if not FX._fleetTimer then
     FX._fleetTimer = hs.timer.doEvery(1, function()
@@ -12487,6 +12522,38 @@ function FX.tabEditorFor(stackKey)
   return (e == "vscode" or e == "cursor") and e or nil
 end
 
+-- 2026-12-08: an AUTOMATIC window change Adam didn't just ask for (a batch unit's tab in a window
+-- whose tab bridge can't open it) waits until he has paused -- no key or mouse input for
+-- core.TAB_IDLE_NEED seconds, or core.TAB_IDLE_MAX at most -- so it never lands mid-typing.
+function FX.whenIdle(fn)
+  local waited = 0
+  local function check()
+    local idle
+    pcall(function() idle = hs.host.idleTime() end)
+    if core.tabIdleStep(idle, waited) == "go" then return fn() end
+    if waited == 0 then print("[cc-dashboard] 🔍 waiting for a pause in typing before bringing a window forward") end
+    waited = waited + 1
+    after(1.0, check)
+  end
+  check()
+end
+
+-- ...and gives the front back once that tab has opened: the window Adam was in, unless he has
+-- moved to another one himself meanwhile (core.tabHandBack). Serialized like every window action.
+function FX.tabHandBackLater(prev, opened)
+  local prevId, openedId
+  pcall(function() prevId = prev:id(); openedId = opened:id() end)
+  after(1.5, function()
+    local front
+    pcall(function() local fw = hs.window.focusedWindow(); front = fw and fw:id() end)
+    if not core.tabHandBack(prevId, openedId, front) then return end
+    dispatchSerialized({ editor = "vscode" }, "hand-back", function()
+      print("[cc-dashboard] ✅ gave the front back to the window Adam was in")
+      pcall(function() prev:focus() end)
+    end)
+  end)
+end
+
 -- Open a NEW Claude tab in the VS Code/Cursor window for `root`, its prompt typed in and
 -- never sent (2026-09-10). The extension's URI handler runs in the ACTIVE window, so the
 -- root's own window must be in front: a positive window match, re-checked right before
@@ -12496,7 +12563,9 @@ end
 -- opts = { root, editor, prompt, label, beforeOpen, onDone, quiet }. Returns true once the attempt
 -- is scheduled; the outcome comes later (2026-09-11): beforeOpen() runs right before the URI goes
 -- out, then onDone(true), or onDone(false, why) when nothing was opened. quiet = no "check the
--- prompt" alert (a batch unit's tab gets its task by message).
+-- prompt" alert (a batch unit's tab gets its task by message). waitIdle (2026-12-08) = the window
+-- comes forward only once Adam has paused (FX.whenIdle), and the front goes back to the window he was
+-- in right after (FX.tabHandBackLater) -- for a tab nobody just clicked for.
 -- restartSession (2026-09-30) = a session id: the tab reopens THAT session instead of a new one.
 -- Only History's Resume (FX.pastResumeLaunch) passes it -- restart in place, its first caller, was
 -- removed 2026-11-19 -- and only a verified-dead session gets through (D-14, revised).
@@ -12511,6 +12580,7 @@ function FX.openClaudeTab(opts)
   local function done(ok, why)
     if type(opts.onDone) == "function" then pcall(opts.onDone, ok, why) end
   end
+  local prev   -- waitIdle: the window Adam was in before his project's window came forward
   local function send()
     local w = hs.window.focusedWindow()
     local title = w and w:title() or ""
@@ -12534,35 +12604,40 @@ function FX.openClaudeTab(opts)
     if type(opts.beforeOpen) == "function" then pcall(opts.beforeOpen) end
     print("[cc-dashboard] new tab in " .. name)
     hs.urlevent.openURL(uri)
+    if prev then FX.tabHandBackLater(prev, w) end
     if not opts.quiet then FX.alert("New Claude tab in " .. label .. " — check the prompt and press Return") end
     done(true)
   end
-  dispatchSerialized({ editor = editor }, "new-tab", function()
-    if focusProject(name, root, editor, false, match) then
-      after(math.max(FOCUS_DELAY, 0.35), send)   -- let the editor register its active window
-      return
-    end
-    print("[cc-dashboard] new tab: no window for " .. name .. " yet -- opening the folder")
-    local t = hs.task.new("/usr/bin/open", nil,
-      core.vscodeOpenArgs({ app = (editor == "cursor") and "Cursor" or "Visual Studio Code", project = root }))
-    if t then t:start() end
-    FX._newTabTask = t
-    local elapsed, waitMax, activate = 0, 25, 6
-    local function poll()
-      local step = core.coldStartStep(focusProject(name, root, editor, false, match), elapsed, waitMax)
-      if step == "open" then
-        after(activate, send)                      -- the extension needs a moment to load
-      elseif step == "wait" then
-        elapsed = elapsed + 1
-        after(1.0, poll)
-      else
-        print("[cc-dashboard] new tab: " .. name .. "'s window never appeared -- nothing opened")
-        FX.alert("New Claude tab not opened: " .. label .. "'s window never appeared")
-        done(false, name .. "'s window never appeared")
+  local function begin()
+    dispatchSerialized({ editor = editor }, "new-tab", function()
+      if opts.waitIdle then pcall(function() prev = hs.window.focusedWindow() end) end
+      if focusProject(name, root, editor, false, match) then
+        after(math.max(FOCUS_DELAY, 0.35), send)   -- let the editor register its active window
+        return
       end
-    end
-    after(2.0, poll)
-  end)
+      print("[cc-dashboard] new tab: no window for " .. name .. " yet -- opening the folder")
+      local t = hs.task.new("/usr/bin/open", nil,
+        core.vscodeOpenArgs({ app = (editor == "cursor") and "Cursor" or "Visual Studio Code", project = root }))
+      if t then t:start() end
+      FX._newTabTask = t
+      local elapsed, waitMax, activate = 0, 25, 6
+      local function poll()
+        local step = core.coldStartStep(focusProject(name, root, editor, false, match), elapsed, waitMax)
+        if step == "open" then
+          after(activate, send)                      -- the extension needs a moment to load
+        elseif step == "wait" then
+          elapsed = elapsed + 1
+          after(1.0, poll)
+        else
+          print("[cc-dashboard] new tab: " .. name .. "'s window never appeared -- nothing opened")
+          FX.alert("New Claude tab not opened: " .. label .. "'s window never appeared")
+          done(false, name .. "'s window never appeared")
+        end
+      end
+      after(2.0, poll)
+    end)
+  end
+  if opts.waitIdle then FX.whenIdle(begin) else begin() end
   return true
 end
 

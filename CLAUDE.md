@@ -61,11 +61,15 @@ and the README's "Testing & development" section.
 - Keystrokes go to a window, not a tab: effects refuse a session whose window hosts others
   (`it.sharedWindow`, `core.keystrokeBlocked`). Build every target with `FX.targetFor(it)`,
   and make a new automatic sender skip blocked sessions up front so it can't retry every tick.
-- The tab bridge (`vscode-bridge/`, plain JS, no deps) has exactly three ops, all single-match
+- The tab bridge (`vscode-bridge/`, plain JS, no deps) has exactly four ops, all single-match
   only: close (`FX.closeTab`, the strict label `core.claudeTabLabel`), select (`FX.selectTab`
-  after a Jump, any of `core.claudeTabCandidates`), and expect (tag the next Claude tab that opens
+  after a Jump, any of `core.claudeTabCandidates`), expect (tag the next Claude tab that opens
   as a batch unit's -- those tabs never get a name, so close/select take `unit` instead of a
-  label for them; a window reload forgets the tags). One narrow exception (0.4.0): close with
+  label for them; a window reload forgets the tags), and open (0.7.0, 2026-12-08, Adam's call:
+  unit tabs pulled their window to the front while he typed elsewhere) -- an EMPTY Claude tab for
+  a batch unit, tagged as its, run by `claude-vscode.editor.open` inside the window, never with
+  text, refused when the unit already has a tab (`core.fleetTabRoute`; an older bridge's window
+  comes forward only after a pause, `FX.whenIdle`, and hands the front back). One narrow exception (0.4.0): close with
   `empty: <count>` closes ANY untagged "Claude Code" tab (never-used chats are interchangeable),
   only while that count equals Shepherd's empty sessions there (`core.emptyChatsVerdict`) -- a
   restored old chat reads "Claude Code" too but has no session. Widened 2026-09-25 (Adam's call)

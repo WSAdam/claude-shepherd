@@ -4,6 +4,17 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-08 — A batch's unit tabs open without pulling their window forward
+
+- A batch unit's tab used to bring its repo's VS Code window to the front (the Claude extension
+  opens a tab only in the window in front), so approving a batch and switching to something else
+  meant a window jumping up mid-typing. The **tab bridge 0.7.0** opens the unit's empty tab from
+  inside the window instead, tagged as the unit's, and nothing comes forward. It types nothing
+  into the tab, and it refuses a unit that already has one, so a retry never makes two.
+- A window still on an older bridge comes forward as before, but only once you've paused (no key
+  or mouse input for 3 seconds, or a minute at most), and the window you were in gets the front
+  back right after. **Developer: Reload Window** once in a repo's window moves it to 0.7.0.
+
 ## 2026-12-07 — Mining round 5: review, safety, the fleet, the phone and `/pm`
 
 - **Merge review.** The **Changes tab** shows everything a worktree did since it branched (commits,

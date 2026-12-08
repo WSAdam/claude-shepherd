@@ -9,7 +9,9 @@ const CLAUDE_VIEW = "claudeVSCodePanel";   // VS Code reports "mainThreadWebview
 const MAX_CMD_AGE_S = 30;                   // an older command is a leftover, never acted on
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;     // ids become file names in the outbox
 const UNIT_RE = /^[A-Za-z0-9._:-]{1,80}$/;  // "<batch>:<slug>"
-const OPS = ["close", "select", "expect"];
+const OPS = ["close", "select", "expect", "open"];
+// The Claude extension's "Open in New Tab" -- run with no arguments, so the tab is new and empty
+const CLAUDE_OPEN_CMD = "claude-vscode.editor.open";
 
 function isClaudeTab(tab) {
   const input = tab && tab.input;
@@ -55,8 +57,10 @@ function registryFor(pid, tabs, folders, version, nowMs) {
   };
 }
 
-// Three commands: close or select a Claude tab (by label, or by unit), and expect -- tag the
-// next Claude tab that opens as a unit's.
+// Four commands: close or select a Claude tab (by label, or by unit); expect -- tag the next
+// Claude tab that opens as a unit's; and open (0.7.0, 2026-12-08, Adam's call) -- open a new,
+// EMPTY Claude tab in this window for a unit, tagged as its, without the window coming to the
+// front. open never carries text: the unit's task arrives by message, never typed by the bridge.
 function validateCommand(cmd, nowMs) {
   if (!cmd || typeof cmd !== "object") return { error: "not a command" };
   if (cmd.v !== 1) return { error: "unknown command version" };
@@ -64,7 +68,7 @@ function validateCommand(cmd, nowMs) {
   if (typeof cmd.id !== "string" || !ID_RE.test(cmd.id)) return { error: "bad id" };
   const hasUnit = cmd.unit !== undefined && cmd.unit !== null;
   if (hasUnit && (typeof cmd.unit !== "string" || !UNIT_RE.test(cmd.unit))) return { error: "bad unit" };
-  if (cmd.op === "expect" && !hasUnit) return { error: "expect needs a unit" };
+  if ((cmd.op === "expect" || cmd.op === "open") && !hasUnit) return { error: cmd.op + " needs a unit" };
   if (cmd.op !== "expect" && !hasUnit
       && (typeof cmd.label !== "string" || cmd.label === "" || cmd.label.length > 200)) return { error: "bad label" };
   // 2026-09-11: close ANY empty chat -- only "Claude Code" tabs, with Shepherd's count of them
@@ -121,5 +125,5 @@ function carryTags(prev, cur) {
   return { carry: prev.map((p) => ({ unit: p.unit, openedAt: p.openedAt })), lost: 0 };
 }
 
-module.exports = { CLAUDE_VIEW, ID_RE, UNIT_RE, isClaudeTab, claudeTabs, registryFor, validateCommand,
+module.exports = { CLAUDE_VIEW, CLAUDE_OPEN_CMD, ID_RE, UNIT_RE, isClaudeTab, claudeTabs, registryFor, validateCommand,
                    pickExactlyOne, pickUnit, pickEmpty, selectCommands, carryTags };

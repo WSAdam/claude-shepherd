@@ -945,12 +945,13 @@ function M.tabBridgeCloseVerdict(reg, label, now)
   return true
 end
 
--- A bridge command: close (default), select or expect -- by label, or by unit tag (a batch
--- unit's tab, which the bridge tagged when it saw it open). The id becomes a file name.
+-- A bridge command: close (default), select, expect or open -- by label, or by unit tag (a batch
+-- unit's tab, which the bridge tagged when it saw it open, or opened itself). The id becomes a
+-- file name. open (0.7.0) never carries text: the bridge only opens an empty tab.
 function M.tabBridgeCommand(key, label, now, op, unit)
   local safe = tostring(key or "s"):gsub("[^%w._-]", "_"):sub(1, 40)
   return { v = 1, id = safe .. "-" .. tostring(math.floor(tonumber(now) or 0)),
-           op = (op == "select" or op == "expect") and op or "close",
+           op = (op == "select" or op == "expect" or op == "open") and op or "close",
            label = (unit == nil) and label or nil, unit = unit, at = math.floor(tonumber(now) or 0) }
 end
 
@@ -982,7 +983,8 @@ end
 -- Developer: Reload Window, and an older one refuses a newer op as "unknown op".
 -- keepTags (2026-09-30) isn't an op the bridge is sent: it is the build (0.6.0) from which a unit's
 -- tag survives VS Code rebuilding its tab objects (lib.carryTags) -- see core.fleetBridgeWarning.
-M.TAB_BRIDGE_OP_SINCE = { close = "0.1.0", select = "0.2.0", expect = "0.3.0", keepTags = "0.6.0" }
+-- open (2026-12-08): the bridge opens a batch unit's empty tab itself (M.fleetTabRoute).
+M.TAB_BRIDGE_OP_SINCE = { close = "0.1.0", select = "0.2.0", expect = "0.3.0", keepTags = "0.6.0", open = "0.7.0" }
 function M.tabBridgeSupports(version, op)
   local since = M.TAB_BRIDGE_OP_SINCE[op]
   if not since or type(version) ~= "string" or not version:match("^%d+%.%d+") then return false end
@@ -6066,6 +6068,36 @@ end
 M.FLEET_TAB_WAIT = 90
 M.FLEET_TAB_OPEN_GRACE = 45
 function M.fleetTabMaxSeconds() return 2 * M.FLEET_TAB_WAIT + M.FLEET_TAB_OPEN_GRACE end
+
+-- ---- A batch unit's tab without pulling its window forward (2026-12-08) ----
+-- Adam approved parallel batches, switched to something else, and each unit's tab pulled its
+-- VS Code window to the front mid-typing: the Claude extension's URI opens a tab only in the
+-- ACTIVE window, so FX.openClaudeTab must focus it first. A window whose tab bridge is 0.7.0+ and
+-- reporting opens the empty tab itself ("bridge"); any other -- an older bridge until its window
+-- reloads, or no window yet -- comes forward as before ("focus"), but only once Adam has paused.
+function M.fleetTabRoute(reg, now)
+  if type(reg) ~= "table" or (tonumber(now) or 0) - (tonumber(reg.at) or 0) > M.TAB_BRIDGE_FRESH then return "focus" end
+  return M.tabBridgeSupports(reg.version, "open") and "bridge" or "focus"
+end
+
+-- The "focus" route waits until no key or mouse input for TAB_IDLE_NEED seconds (hs.host.idleTime),
+-- at most TAB_IDLE_MAX -- the unit's tab must still open well inside FLEET_TAB_WAIT. An unknown
+-- idle time never holds it up.
+M.TAB_IDLE_NEED = 3
+M.TAB_IDLE_MAX = 60
+function M.tabIdleStep(idle, waited)
+  idle = tonumber(idle)
+  if idle == nil or idle >= M.TAB_IDLE_NEED or (tonumber(waited) or 0) >= M.TAB_IDLE_MAX then return "go" end
+  return "wait"
+end
+
+-- ...then gives the front back: the window Adam was in (`prev`) returns to the front, unless it
+-- was the one opened in (`opened`), or he has moved to another window himself since (`front`).
+-- Window ids, compared as values.
+function M.tabHandBack(prev, opened, front)
+  if prev == nil or prev == opened then return false end
+  return front == opened
+end
 
 -- 2026-09-30: a unit's tab opened without a word in a window whose tab bridge is older than
 -- 0.6.0. Such a bridge tags the tab ("expect") but loses the tag at the first tab switch, so

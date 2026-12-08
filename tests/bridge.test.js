@@ -139,11 +139,22 @@ const GROUP_CMDS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Sev
 let focusedGroup = 0;
 const groupOf = (g) => Object.defineProperty(g, "activeTab", { get() { return this.tabs.find((t) => t.isActive); } });
 groupOf(liveGroups[0]);
+// the Claude extension's "Open in New Tab": a new, empty Claude tab in this window. claudeOpen.fail
+// makes it throw (the Claude extension isn't installed or hasn't loaded); claudeOpen.late fires the
+// tab's open event only after the command has returned, as VS Code may.
+const claudeOpen = { fail: null, late: false, pendingLate: [] };
 const fakeVscode = {
   TabInputWebview, TabInputText,
   commands: {
     executeCommand: async (id, ...args) => {
       executed.push([id].concat(args).join(":"));
+      if (id === "claude-vscode.editor.open") {
+        if (claudeOpen.fail) throw new Error(claudeOpen.fail);
+        const t = claudeTab("Claude Code");
+        liveGroups[0].tabs.push(t);
+        const fire = () => tabListeners.forEach((cb) => cb({ opened: [t], closed: [], changed: [] }));
+        if (claudeOpen.late) claudeOpen.pendingLate.push(fire); else fire();
+      }
       const gi = GROUP_CMDS.indexOf(id);
       if (gi >= 0) focusedGroup = gi;
       if (id === "workbench.action.openEditorAtIndex") {
@@ -236,7 +247,7 @@ Module._load = realLoad;
   await ext._test.processInbox();
   check("select: two tabs sharing the name -> refused, no command run", (result("s2") || {}).ok === false && executed.length === 0);
   check("select: no tab with the name -> refused", (result("s3") || {}).ok === false);
-  eq("the registry reports the bridge's version", JSON.parse(fs.readFileSync(regFile, "utf8")).version, "0.6.0");   // 2026-09-11: 0.4.0 closes empty chats; 2026-09-17: 0.5.0 tags a unit tab that opened just before its expect; 2026-09-25: 0.6.0 keeps tags across VS Code's tab rebuild
+  eq("the registry reports the bridge's version", JSON.parse(fs.readFileSync(regFile, "utf8")).version, "0.7.0");   // 2026-09-11: 0.4.0 closes empty chats; 2026-09-17: 0.5.0 tags a unit tab that opened just before its expect; 2026-09-25: 0.6.0 keeps tags across VS Code's tab rebuild; 2026-12-08: 0.7.0 opens a unit's tab itself (op open)
 
   // 2026-09-11: a tab Shepherd opens for a batch unit never gets a name (its task arrives by
   // message, so no chat title) -- every such tab reads "Claude Code". The bridge remembers the
@@ -413,6 +424,50 @@ Module._load = realLoad;
         lib.validateCommand(Object.assign({}, emptyCmd, { empty: 38, at: Math.floor(Date.now() / 1000) }), Date.now()).ok === true);
   check("command: ...but not past 99 (the id's two digits)",
         !lib.validateCommand(Object.assign({}, emptyCmd, { empty: 100, at: Math.floor(Date.now() / 1000) }), Date.now()).ok);
+
+  // ---- open (2026-12-08, Adam's call) ----
+  // A batch unit's tab opened through the Claude extension's URI, which lands in the ACTIVE window,
+  // so Shepherd pulled the repo's window to the front while Adam was typing elsewhere. The bridge
+  // runs inside that window: it opens the empty tab itself, tagged as the unit's, and types nothing.
+  check("command: open needs a unit", !lib.validateCommand({ v: 1, id: "o0", op: "open", label: "Claude Code", at: at() }, Date.now()).ok);
+  check("command: open for a unit is accepted", lib.validateCommand({ v: 1, id: "o0", op: "open", unit: "b4:delta", at: at() }, Date.now()).ok === true);
+  const withPrompt = lib.validateCommand({ v: 1, id: "o0", op: "open", unit: "b4:delta", prompt: "say hi", at: at() }, Date.now());
+  check("command: open carries nothing to type (a prompt is not passed on)",
+        withPrompt.ok === true && withPrompt.cmd.prompt === undefined);
+  liveGroups.length = 0;
+  liveGroups.push(groupOf({ viewColumn: 1, tabs: [claudeTab("Claude Code", true)] }));
+  ext._test.writeRegistry();
+  executed.length = 0;
+  send({ v: 1, id: "o1", op: "open", unit: "b4:delta", at: at() + 3 });
+  await ext._test.processInbox();
+  ext._test.writeRegistry();
+  eq("open: runs the Claude extension's Open in New Tab, with no session and no prompt", executed.join(" > "), "claude-vscode.editor.open");
+  check("open: answers ok", (result("o1") || {}).ok === true);
+  eq("open: the new tab is the unit's (and only that one)", unitsNow(), "b4:delta");
+  eq("open: ...and the window now has two Claude tabs", regTabs().length, 2);
+  executed.length = 0;
+  send({ v: 1, id: "o2", op: "open", unit: "b4:delta", at: at() + 3 });
+  await ext._test.processInbox();
+  check("open: a unit that already has a tab here is refused, and nothing opens (a retried request never makes two)",
+        (result("o2") || {}).ok === false && executed.length === 0 && regTabs().length === 2);
+  claudeOpen.late = true;
+  send({ v: 1, id: "o3", op: "open", unit: "b4:echo", at: at() + 3 });
+  await ext._test.processInbox();
+  claudeOpen.pendingLate.splice(0).forEach((fire) => fire());
+  claudeOpen.late = false;
+  ext._test.writeRegistry();
+  eq("open: a tab whose open event arrives after the command returned is still the unit's", unitsNow(), "b4:delta,b4:echo");
+  claudeOpen.fail = "command 'claude-vscode.editor.open' not found";
+  send({ v: 1, id: "o4", op: "open", unit: "b4:fox", at: at() + 3 });
+  await ext._test.processInbox();
+  claudeOpen.fail = null;
+  const o4 = result("o4") || {};
+  check("open: without the Claude extension it's refused, with why", o4.ok === false && /not found/.test(o4.reason || ""));
+  const stray = claudeTab("Claude Code");
+  liveGroups[0].tabs.push(stray);
+  tabListeners.forEach((cb) => cb({ opened: [stray], closed: [], changed: [] }));
+  ext._test.writeRegistry();
+  eq("open: ...and the next tab Adam opens himself is not taken for that unit", unitsNow(), "b4:delta,b4:echo");
 
   ext.deactivate();
   check("deactivate removes the registry (Shepherd stops trusting this window)", !fs.existsSync(regFile));

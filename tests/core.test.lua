@@ -16191,5 +16191,38 @@ do
   eq("a missing deadline uses the default", core.coldTaskStep({}, DIR, START, core.COLD_TASK_WAIT, nil), "giveup")
 end
 
+-- ---- A batch unit's tab opens without pulling its window forward (2026-12-08) ----
+do
+  -- 2026-12-08 (Adam): approving parallel batches and switching to something else, each unit's tab
+  -- pulled its VS Code window to the front mid-typing -- the Claude extension's URI opens a tab
+  -- only in the ACTIVE window. Bridge 0.7.0 opens it from inside the window instead.
+  local NOW = 1796745600
+  check("opening a unit's tab is a 0.7.0 ability",
+        core.tabBridgeSupports("0.7.0", "open") and core.tabBridgeSupports("0.10.0", "open")
+        and not core.tabBridgeSupports("0.6.0", "open") and not core.tabBridgeSupports(nil, "open"))
+  local cmd = core.tabBridgeCommand("open-alpha", nil, NOW, "open", "b1:alpha")
+  check("an open command names the unit, no label and nothing to type",
+        cmd.op == "open" and cmd.unit == "b1:alpha" and cmd.label == nil and cmd.prompt == nil and cmd.at == NOW)
+  local fresh = { version = "0.7.0", at = NOW - 10, tabs = {} }
+  eq("the window's bridge is 0.7.0 and reporting: the bridge opens the tab", core.fleetTabRoute(fresh, NOW), "bridge")
+  eq("a 0.6.0 bridge (window not reloaded yet): the window comes forward", core.fleetTabRoute({ version = "0.6.0", at = NOW, tabs = {} }, NOW), "focus")
+  eq("a bridge that stopped reporting: the window comes forward",
+     core.fleetTabRoute({ version = "0.7.0", at = NOW - core.TAB_BRIDGE_FRESH - 1, tabs = {} }, NOW), "focus")
+  eq("no window for the repo yet: the folder is opened (the window comes forward)", core.fleetTabRoute(nil, NOW), "focus")
+
+  -- the fallback brings the window forward only once Adam has stopped typing for a moment
+  eq("typing right now: wait", core.tabIdleStep(0.4, 0), "wait")
+  eq("quiet for TAB_IDLE_NEED seconds: go", core.tabIdleStep(core.TAB_IDLE_NEED, 3), "go")
+  eq("typing without a pause until TAB_IDLE_MAX: go anyway, so the unit's tab still opens", core.tabIdleStep(0.2, core.TAB_IDLE_MAX), "go")
+  eq("idle time unknown: go (never held up by a missing reading)", core.tabIdleStep(nil, 0), "go")
+  check("the wait stays well inside what the driver waits for a tab", core.TAB_IDLE_MAX + 10 < core.FLEET_TAB_WAIT)
+
+  -- ...and puts his own window back right after, unless he has moved on himself
+  check("the window he was in goes back to the front", core.tabHandBack(11, 22, 22) == true)
+  check("not when he was already in that window", core.tabHandBack(22, 22, 22) == false)
+  check("not when he has since moved to another window himself", core.tabHandBack(11, 22, 33) == false)
+  check("not when there was no window before", core.tabHandBack(nil, 22, 22) == false)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

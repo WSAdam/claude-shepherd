@@ -3039,6 +3039,31 @@ do
         and src:find('send("new-worktree-tab", INST.stackKey, m.text);', 1, true) ~= nil)
   check("newtab-pin: the card menu opens Instances with the form open",
         src:find('wv:evaluateJavaScript("openInstancesFor(" .. jsString(item.stackKey) .. ", true)")', 1, true) ~= nil)
+  -- 2026-12-08 (Adam): a batch unit's tab pulled its window to the front mid-typing. Bridge 0.7.0
+  -- opens it from inside the window; an older bridge's window waits for a pause and hands the front back.
+  local fot = body("function FX.fleetOpenTab(b, slug, req)", 6000)
+  local iRoute, iOpenCmd, iUri = fot:find("core.fleetTabRoute(", 1, true), fot:find('"open", unitTag)', 1, true), fot:find("FX.openClaudeTab({", 1, true)
+  check("quiet-tab-pin: a unit's tab is routed by core.fleetTabRoute, the bridge's open first, the window only otherwise",
+        iRoute and iOpenCmd and iUri and iRoute < iOpenCmd and iOpenCmd < iUri or false)
+  check("quiet-tab-pin: ...and the window route waits for Adam to pause (waitIdle)",
+        iUri and fot:find("waitIdle = true", iUri, true) ~= nil or false)
+  local openAll = body("function FX.openClaudeTab(opts)", 5000)
+  check("quiet-tab-pin: FX.openClaudeTab only waits when told to, through FX.whenIdle",
+        openAll:find("if opts.waitIdle then FX.whenIdle(begin) else begin() end", 1, true) ~= nil)
+  local wi = body("function FX.whenIdle(fn)", 700)
+  check("quiet-tab-pin: FX.whenIdle reads hs.host.idleTime through core.tabIdleStep, on a retained after() timer",
+        wi:find("hs.host.idleTime()", 1, true) ~= nil and wi:find("core.tabIdleStep(idle, waited)", 1, true) ~= nil
+        and wi:find("after(1.0, check)", 1, true) ~= nil and wi:find("hs.timer.doAfter", 1, true) == nil)
+  local iPrev, iFocusProj = openAll:find("prev = hs.window.focusedWindow()", 1, true), openAll:find("if focusProject(name, root, editor, false, match) then", 1, true)
+  check("quiet-tab-pin: the window Adam was in is noted before his project's window comes forward",
+        iPrev and iFocusProj and iPrev < iFocusProj or false)
+  local iSend = openAll:find("hs.urlevent.openURL(uri)", 1, true)
+  check("quiet-tab-pin: ...and given the front back after the tab's URI goes out",
+        iSend and openAll:find("if prev then FX.tabHandBackLater(prev, w) end", iSend, true) ~= nil or false)
+  local hb = body("function FX.tabHandBackLater(prev, opened)", 900)
+  check("quiet-tab-pin: the hand-back decides through core.tabHandBack and focuses through dispatchSerialized",
+        hb:find("core.tabHandBack(prevId, openedId, front)", 1, true) ~= nil
+        and hb:find('dispatchSerialized({ editor = "vscode" }, "hand-back", function()', 1, true) ~= nil)
   -- 2026-09-10: a warm spawn's ⌘Esc focused the Claude tab already in the window
   local iCheck = src:find("if FX.windowHasLiveSession(proj) then", 1, true)
   local iWarm = src:find("-- WARM extension (existing window, already activated): one ⌘Esc, then the task.", 1, true)

@@ -1,8 +1,8 @@
 {
   "name": "shepherd-bridge",
   "displayName": "Shepherd Bridge",
-  "description": "Lets Claude Shepherd, the local Hammerspoon fleet console, see this window's Claude Code tabs and close or bring forward one by name. Local files only, no network.",
-  "version": "0.6.0",
+  "description": "Lets Claude Shepherd, the local Hammerspoon fleet console, see this window's Claude Code tabs, close or bring forward one by name, and open an empty one for a batch unit without bringing the window forward. Local files only, no network.",
+  "version": "0.7.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
