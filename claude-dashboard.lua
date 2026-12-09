@@ -5292,6 +5292,8 @@ function FX.annotateNeedsYou(list)
     it.retrying = retrying or nil
     -- 2026-11-30: an error card says whose side failed and what to do (core.errorView; nil otherwise)
     it.errorView = core.errorView(it)
+    -- 2026-12-09: a prompt answered on the card leads its detail panel (core.detailPromptFirst)
+    it.promptFirst = core.detailPromptFirst(it) or nil
   end
   for k in pairs(FX._errorEpisodes) do if not live[k] then FX._errorEpisodes[k] = nil end end
 end
@@ -21566,6 +21568,26 @@ local HTML = [[
       return lines.join("\n");
     }
     // A Verify verdict for a session whose merge review isn't showing it.
+    // 2026-12-09 (Adam: "i couldn't see anything to approve it there"): while a prompt waits on the
+    // card (it.promptFirst, from core.detailPromptFirst), the merge review and the checker's verdict
+    // move below the action row, so the prompt's Wants line and Approve / Deny lead the panel; they
+    // go back above the tabs once it is answered. A note being typed in either keeps its place (and
+    // its focus) until it loses focus. Moves only when the order is wrong, never every tick.
+    function placePromptFirst(on){
+      var mg = document.getElementById("d-merge"), ck = document.getElementById("d-checker");
+      var acts = document.getElementById("d-actions"), tabs = document.getElementById("d-tabs");
+      if(!mg || !ck || !acts || !tabs || mg.parentNode !== acts.parentNode) return;
+      var ae = document.activeElement;
+      if(ae && ae !== document.body && (mg.contains(ae) || ck.contains(ae))) return;
+      var box = acts.parentNode;
+      if(on){
+        if(acts.nextElementSibling !== mg) box.insertBefore(mg, acts.nextSibling);
+        if(mg.nextElementSibling !== ck) box.insertBefore(ck, mg.nextSibling);
+      } else if(ck.nextElementSibling !== tabs || mg.nextElementSibling !== ck){
+        box.insertBefore(mg, tabs);
+        box.insertBefore(ck, tabs);
+      }
+    }
     function renderChecker(it){
       var el = document.getElementById("d-checker");
       if(!el) return;
@@ -21820,6 +21842,7 @@ local HTML = [[
       }
       renderMerge(it);
       renderChecker(it);
+      placePromptFirst(!!it.promptFirst);   // 2026-12-09: a waiting prompt leads, the review follows
       renderBatch(it);
       renderCrossing(it);   // 2026-10-14: text it wrote for another project, held for Adam
       var dtl = document.getElementById("d-tabless");

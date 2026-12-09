@@ -1766,6 +1766,18 @@ function M.errorEpisodeStep(it, prev, now)
   return { since = now, count = count, first = first }
 end
 
+-- 2026-12-09 (Adam: "i couldn't see anything to approve it there"): a prompt that waits on Adam and
+-- is answered ON THE CARD -- the hands-free gate, Claude Code's own prompt held by cc-native.sh, or
+-- a question cc-ask.sh holds -- leads the detail panel, ahead of a merge review and the checker's
+-- verdict (the panel moves those below its action row). The dry-run card's gate waited under its
+-- approved merge's verdict (12 story checks, 6 red flags) with Approve below the panel's bottom
+-- edge. Reads the stamps FX.annotateAsks / FX.annotateNative leave; FX.annotateNeedsYou stamps
+-- the answer as it.promptFirst. A merge review alone is the thing to answer, so it never counts.
+function M.detailPromptFirst(it)
+  if type(it) ~= "table" then return false end
+  return it.gate == "waiting" or it.nativeHeld == true or it.askHeld == true
+end
+
 -- THE one predicate behind every source that can make a card say "Needs you" -- a held
 -- question, a merge, a batch proposal, a permission prompt, an error. Returns
 -- "needs" | "fyi" | nil, plus the source and (for a heads-up) a short why for the card, and

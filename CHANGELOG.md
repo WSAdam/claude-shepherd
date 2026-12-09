@@ -4,6 +4,16 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-09 — A waiting prompt leads the detail panel
+
+- Fixed: a card waiting on you could hide what to press. Once a merge had been approved, its
+  checker verdict (story checks, red flags) moved out of the review's capped box into a block with
+  no height limit, and pushed the **Wants:** line and **Approve / Deny** below the panel's bottom
+  edge. Now, while a prompt waits on the card (the hands-free gate, Claude Code's own prompt held
+  for the card, or a held question), it and its buttons come first, and the merge review and the
+  checker's verdict follow below the buttons. They move back once it's answered. A note you're
+  typing in the review stays put until you click away.
+
 ## 2026-12-08 — A batch's unit tabs open without pulling their window forward
 
 - A batch unit's tab used to bring its repo's VS Code window to the front (the Claude extension

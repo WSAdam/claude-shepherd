@@ -187,6 +187,9 @@ echo ""
 echo "== node: the detail panel's Wants: box and Why: line stop at five lines and scroll (real browser) =="
 node "$DIR/detail-wants.browser.test.js" || fail=1
 echo ""
+echo "== node: a prompt waiting on Adam leads the detail panel, ahead of a merge review and the checker's verdict (real browser) =="
+node "$DIR/prompt-first.browser.test.js" || fail=1
+echo ""
 echo "== node: the detail pane's text drag-selects for ⌘C; buttons, tabs and cards don't (real browser) =="
 node "$DIR/detail-copy.browser.test.js" || fail=1
 echo ""

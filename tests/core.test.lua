@@ -16224,5 +16224,24 @@ do
   check("not when there was no window before", core.tabHandBack(nil, 22, 22) == false)
 end
 
+-- ---- A prompt waiting on Adam leads the detail panel (2026-12-09) ----
+do
+  -- 2026-12-09 (Adam: "i couldn't see anything to approve it there"): the dry-run card's hands-free
+  -- gate waited under its approved merge's checker verdict (12 story checks, 6 red flags, no cap),
+  -- so its Approve row sat below the panel's bottom edge.
+  local NOW = 1796848000
+  check("a waiting hands-free gate leads", core.detailPromptFirst({ status = "approval", gate = "waiting" }, NOW) == true)
+  check("...on a remote card too (its Approve is a headless decision)",
+        core.detailPromptFirst({ status = "approval", gate = "waiting", remote = true }, NOW) == true)
+  check("Claude Code's own prompt held for the card leads", core.detailPromptFirst({ status = "approval", nativeHeld = true }, NOW) == true)
+  check("a question cc-ask.sh holds leads", core.detailPromptFirst({ status = "working", askHeld = true }, NOW) == true)
+  check("a prompt in the tab Shepherd can't answer doesn't (nothing on the card to press)",
+        core.detailPromptFirst({ status = "approval", gate = "none" }, NOW) == false)
+  check("a merge review alone doesn't: it is the thing to answer", core.detailPromptFirst({ status = "idle",
+        merge = { phase = "requested", needsYou = true } }, NOW) == false)
+  check("a working card doesn't", core.detailPromptFirst({ status = "working" }, NOW) == false)
+  check("nothing to read: no", core.detailPromptFirst(nil, NOW) == false)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

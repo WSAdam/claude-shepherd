@@ -3064,6 +3064,16 @@ do
   check("quiet-tab-pin: the hand-back decides through core.tabHandBack and focuses through dispatchSerialized",
         hb:find("core.tabHandBack(prevId, openedId, front)", 1, true) ~= nil
         and hb:find('dispatchSerialized({ editor = "vscode" }, "hand-back", function()', 1, true) ~= nil)
+  -- 2026-12-09 (Adam: "i couldn't see anything to approve it there"): the stamp that puts a waiting
+  -- prompt ahead of the merge review and the checker's verdict (tests/prompt-first.browser.test.js)
+  local any = body("function FX.annotateNeedsYou(list)", 3200)
+  check("prompt-first-pin: every card is stamped from core.detailPromptFirst, after the ask and native stamps it reads",
+        any:find("it.promptFirst = core.detailPromptFirst(it) or nil", 1, true) ~= nil
+        and src:find("FX.annotateNeedsYou(list)\n", 1, true) ~= nil)
+  local rd = body("function renderDetail(){", 9000)
+  local iCk, iPf = rd:find("renderChecker(it);", 1, true), rd:find("placePromptFirst(!!it.promptFirst);", 1, true)
+  check("prompt-first-pin: the detail places them right after the review and verdict render",
+        iCk and iPf and iCk < iPf or false)
   -- 2026-09-10: a warm spawn's ⌘Esc focused the Claude tab already in the window
   local iCheck = src:find("if FX.windowHasLiveSession(proj) then", 1, true)
   local iWarm = src:find("-- WARM extension (existing window, already activated): one ⌘Esc, then the task.", 1, true)
