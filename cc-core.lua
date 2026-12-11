@@ -2723,7 +2723,19 @@ end
 function M.capturedGate(rec, req, sha, capture)
   if type(rec) ~= "table" then return nil, "the unit hasn't run it on this commit" end
   if type(req) ~= "table" or type(capture) ~= "string" or capture == "" then return nil, "no capture gate" end
-  if type(rec.command) ~= "string" or not rec.command:find(capture, 1, true) then return nil, "its last test run wasn't " .. capture end
+  -- the command itself, as a whole word: `deno task test:unit` merely starts the same and runs less
+  local whole = false
+  if type(rec.command) == "string" then
+    local from = 1
+    while true do
+      local s, e = rec.command:find(capture, from, true)
+      if not s then break end
+      local before, after = rec.command:sub(s - 1, s - 1), rec.command:sub(e + 1, e + 1)
+      if not before:match("[%w_:%-]") and not after:match("[%w_:%-]") then whole = true; break end
+      from = e + 1
+    end
+  end
+  if not whole then return nil, "its last test run wasn't " .. capture end
   if M.normDir(rec.top or "") ~= M.normDir(req.worktree or "") then return nil, "it ran in another checkout" end
   if type(sha) ~= "string" or type(rec.head) ~= "string" or rec.head:lower() ~= sha:lower() then
     return nil, "it ran on another commit"

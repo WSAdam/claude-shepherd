@@ -16326,6 +16326,10 @@ do
   check("...nor one on another commit", why(rec, string.rep("b", 40)) ~= "counted")
   check("...nor one in another worktree", why(with({ top = "/r/CBS/.claude/worktrees/u2" })) ~= "counted")
   check("...nor another command", why(with({ command = "deno task check" })) ~= "counted")
+  check("...nor a narrower task that merely starts the same (deno task test:unit)",
+        why(with({ command = "deno task test:unit 2>&1 | tail -2" })) ~= "counted")
+  check("...while the command itself, followed by a pipe or redirect, still counts",
+        why(with({ command = "cd /r/x && deno task test 2>&1 | tail -3" })) == "counted")
   check("...nor nothing at all", why(nil) ~= "counted")
   check("a node --test run counts the same way", core.capturedTestsGreen("# tests 12\n# pass 12\n# fail 0\n") == true)
   check("...and its failures don't", core.capturedTestsGreen("# tests 12\n# pass 11\n# fail 1\n") == false)
