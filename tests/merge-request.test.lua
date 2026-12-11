@@ -1056,7 +1056,9 @@ do
   check("a repo with a configured gate never reads its .worktree-check", readsFor("/r/G/.git") == 0)
 
   -- after the merge the post-merge gate reads the base again and runs in the main checkout
-  setPhase("rg1", "merged", { sha = "abc001" })
+  -- 2026-12-11 requirement change (US-228): main on the very commit the pre-merge gate passed
+  -- (abc001) runs no second gate, so this merge landed a rebased commit (main had moved)
+  setPhase("rg1", "merged", { sha = "abc0f1" })
   tick()
   local post = gateTasks(RR .. "/.worktree-check")
   check("post-merge: the repo gate runs again in the main checkout, with $0 there  (" .. #post .. ")",
