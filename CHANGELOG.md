@@ -4,6 +4,12 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-11 — The checker's verdict box scrolls
+
+- Fixed: under a merged branch's review, the checker's verdict (story checks, a dozen red flags)
+  grew into one long green block that filled the detail panel. It now stops at the review box's
+  height and scrolls; a short verdict still takes only the room it needs.
+
 ## 2026-12-09 — A waiting prompt leads the detail panel
 
 - Fixed: a card waiting on you could hide what to press. Once a merge had been approved, its

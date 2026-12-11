@@ -106,6 +106,28 @@ const NOW = Math.floor(Date.now() / 1000);
   check("answered: ...with the checker's verdict right under it  (" + b.order + ")",
         b.order.indexOf("d-merge,d-checker,d-tabs") >= 0);
 
+  // ---- 2b. the checker's verdict stops at a fixed height and scrolls ----
+  // 2026-12-11, Adam: "giant fucking block of green is bad, this needs to be pinned to a max height
+  // and scrollable". A merged branch's verdict (story checks, 16 red flags) ran to ~1100px: #d-checker
+  // had no cap, unlike the review body above it (220px).
+  const box = await page.evaluate((it) => {
+    window.__show(it);
+    const el = document.getElementById("d-checker");
+    const cs = getComputedStyle(el);
+    return { h: Math.round(el.getBoundingClientRect().height), sh: el.scrollHeight, ch: el.clientHeight, oy: cs.overflowY,
+             text: el.textContent.length };
+  }, answered);
+  check("the checker's verdict box stops at about the review body's height  (" + box.h + "px for " + box.text + " chars)",
+        box.h > 0 && box.h <= 240);
+  check("...and scrolls to show the rest  (scrollHeight=" + box.sh + " clientHeight=" + box.ch + " overflow-y=" + box.oy + ")",
+        box.sh > box.ch && (box.oy === "auto" || box.oy === "scroll"));
+  const short = await page.evaluate((it) => {
+    window.__show(it);
+    const el = document.getElementById("d-checker");
+    return { sh: el.scrollHeight, ch: el.clientHeight };
+  }, Object.assign({}, answered, { checker: { state: "done", verdict: "pass", summary: "fine" } }));
+  check("a short verdict takes only the room it needs, no scroll  (" + short.sh + "/" + short.ch + ")", short.sh <= short.ch);
+
   // ---- 3. a note half-typed in a review keeps its place (and its focus) when a prompt arrives ----
   const asking = card(NOW);
   asking.status = "working"; asking.gate = "none"; asking.pending = null; asking.promptFirst = undefined;

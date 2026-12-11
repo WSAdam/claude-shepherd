@@ -15292,6 +15292,9 @@ local HTML = [[
   /* the merge checker (2026-09-29): a model's review -- fail is red, couldn't-run is warn */
   #d-merge .dm-checker, #d-checker { margin-top:4px; white-space:pre-wrap; font-size:11px; }
   #d-checker { display:none; margin:6px 0; padding:6px 10px; border:1px dashed var(--muted, #888); border-radius:8px; }
+  /* 2026-12-11 (Adam): a merged branch's verdict -- story checks, a dozen red flags -- ran to ~1100px.
+     It stops at the review body's height and scrolls (tests/prompt-first.browser.test.js). */
+  #d-checker { max-height:220px; overflow-y:auto; }
   .dm-checker.c-pass { color:var(--ok); }
   .dm-checker.c-fail { color:var(--danger); }
   .dm-checker.c-couldntRun { color:var(--warn); }
