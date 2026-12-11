@@ -11,6 +11,11 @@ automation, and governance over the whole fleet from a single pane.
 > [user stories](./user-stories.md) have a traced home and future features can be scoped
 > against it. Sections marked **[DECISION]** record a product choice that's already
 > settled (with its rationale), not an open question.
+>
+> **Adopted into the project plan (`/pm`) on 2026-12-11.** The stories carry ids (US-001 to
+> US-227, all shipped before the plan), the journeys are in [flows.md](./flows.md), and the
+> forward milestones are at the end of §11. Open questions are marked **[DECIDE — D-…]** with
+> their default already written in.
 
 ---
 
@@ -69,6 +74,10 @@ auto-memory) only on your click.
   window (that would break keystroke control of GUI sessions). **[DECISION D-4]**
 - **Cross-platform.** macOS + Hammerspoon only; control relies on macOS Accessibility, `kitty @`,
   and AppleScript-style focus.
+- **A team or hosted service.** Shepherd is one person's console on one Mac. Coworkers each run
+  their own install; nothing is hosted, and nothing is shared between people's installs (the SSH
+  bridge mirrors your own other machines). **[DECIDE — D-single-user]** (default: stays a
+  non-goal; the alternative is a shared fleet view for a team.)
 - **Claiming outcomes on a session's word.** Shepherd claims an outcome only on evidence it
   checks itself, never on a session's prose ("done", "tests pass"). It reads merges with its own
   git (D-16), runs a project's test gate itself, re-runs a red gate at the merge-base to say which
@@ -645,6 +654,27 @@ The in-panel agent, bundle and template editors and the ⏰ Routines board shipp
 2026-11-19. Deferred
 (need a design call first): a routing topology view, role-addressed delegation/handoff,
 idle/auto-spawn routing targets.
+
+### Milestones (the forward plan, from 2026-12-11)
+
+The ladder above is what was built. From here the plan runs on these milestones; `/pm` reads this
+table, and `/pm close M1` closes one out.
+
+| Milestone | Delivers | Stories |
+|---|---|---|
+| **M1** | Close known gaps: a merge review's seen marks and line notes survive the unit's /clear, the mailbox reaches an idle session in a shared VS Code window without typing, and the two timing tests stop flaking under load | US-208, US-209, US-087, US-050, US-093, F-07 |
+| M2 | Coworker-ready install: a coworker downloads the ZIP, installs with a double-click, and their first Claude session shows a card; the suite passes on a fresh Mac | (planned when M1 closes) |
+| M3 | Native prompts on the card: Claude Code's own permission prompts and questions answered from the card without the long hold (a design spike with Adam first) | (planned when M2 closes) |
+
+**Done**, for every story here: its checks' tests are in the suite and green (`make lint` and
+`make test`), the change is deployed (`make deploy`) and probed in the running panel with `hs -c`,
+any `(needs live run)` check has been walked on the live Mac, and Adam has checked each check off
+in My List himself.
+
+### Decisions to confirm
+
+- **[DECIDE — D-single-user]** Shepherd stays one person's console (see §2's non-goals). Default:
+  yes. The other way is a shared fleet view for a team, which would need a hosted service.
 
 ## 12. Risks & honest limits
 
