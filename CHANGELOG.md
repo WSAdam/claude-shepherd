@@ -4,6 +4,25 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-11 — Faster builds: a parallel suite, one run per commit, captured gates
+
+- **The full suite runs six suites at a time.** One run dropped from 5–8 minutes to about 1:45,
+  with the same checks in every suite. Output still prints whole, in list order, with each suite's
+  time and the slowest ones at the end. Suites that touch real state (the real `make`,
+  Hammerspoon) still run alone. `CC_TEST_JOBS` sets how many at once.
+- **A full run that passed on this exact code counts again.** `make test` on a clean commit whose
+  suite already passed says so and runs nothing (`FORCE=1` runs it anyway); that covers main after
+  a fast-forward, `make setup` and `make deploy` on the same code. Shepherd's post-merge gate skips
+  itself when main is the commit its pre-merge gate passed. A unit's full runs drop from about six
+  to two.
+- **A unit's own test run can be its gate's pass (a capture gate).** A `merge.gates` entry with
+  `"capture": "<command>"` doesn't run anything: Shepherd's hook records the unit's own run of that
+  command, and it counts when it ran in the unit's worktree, on a clean tree, at the commit asking to
+  merge, and its output shows tests passing. A batch grant then merges without your click. Set up for
+  Chargeback Sentinel (`deno task test`).
+- Fixed: the mail waiter claimed a slash-command message and put it back on every poll, and it
+  could stay on after its claude was gone when macOS handed that pid to another process.
+
 ## 2026-12-11 — M1: known gaps closed
 
 - **A merge review survives the unit's `/clear`.** Your seen marks, the line notes you haven't
