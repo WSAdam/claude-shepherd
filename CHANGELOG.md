@@ -4,6 +4,26 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-11 — M1: known gaps closed
+
+- **A merge review survives the unit's `/clear`.** Your seen marks, the line notes you haven't
+  sent and the "since your Not yet" view used to live in files tied to the session, and a `/clear`
+  (a new session) lost them. They now belong to the unit (its worktree): the next review still
+  leads with what changed since your Not yet, files you marked stay folded unless they changed,
+  and unsent notes go with your next Not yet (notes already sent never go twice). They're dropped
+  when the unit merges or you dismiss its finished request.
+- **An idle session gets its mailbox message without typing.** A message Shepherd left an idle
+  session was typed into its window, and in a VS Code window shared with other sessions it just
+  waited. A new background hook, `cc-rewake.sh` (on Stop and SessionStart), now wakes that one
+  session with the message, shared window or not. While it's waiting, Shepherd types nothing; if
+  a message still sits there 20 seconds after it was left, the old behaviour takes over.
+  `"mailbox": { "rewake": false }` turns it off. **Run `make setup` once** to wire the new hook.
+- **The approval gate takes a late answer.** An Approve or Deny that landed just as the gate's
+  wait ran out was dropped, and the session fell back to Claude Code's own prompt. The gate now
+  looks once more before giving up.
+- Two tests that failed now and then under load (a batch's pre-flight line, the gate's timeout)
+  wait by the clock and measure the right thing, each with a fixture that reproduces the slow machine.
+
 ## 2026-12-11 — The checker's verdict box scrolls
 
 - Fixed: under a merged branch's review, the checker's verdict (story checks, a dozen red flags)
