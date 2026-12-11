@@ -16274,6 +16274,28 @@ do
         { worktree = WT, commonDir = REPO, branch = "feat/other" }).notyet == nil)
 end
 
+-- ---- The same code, the same answer: one full run per commit (2026-12-11) ----
+do
+  -- 2026-12-11 (US-228): a unit ran the same full suite up to six times on the same code. Shepherd's
+  -- pre-merge gate stays its own run (its evidence, D-5) -- CC_SUITE_FRESH tells tests/run.sh not to
+  -- reuse a pass the unit's own run recorded -- and the post-merge gate doesn't run at all when main
+  -- is the very commit that gate passed.
+  local cmd = core.mergeGateCmd({ command = "make lint && make test", fresh = true }, "/r/A/wt", "/tmp/g.log")
+  check("Shepherd's pre-merge gate asks for a fresh run  (" .. tostring(cmd) .. ")",
+        type(cmd) == "string" and cmd:find("export CC_SUITE_FRESH=1; make lint && make test", 1, true) ~= nil)
+  local plain = core.mergeGateCmd({ command = "make test" }, "/r/A", "/tmp/g.log")
+  check("...a gate that isn't told so doesn't", type(plain) == "string" and not plain:find("CC_SUITE_FRESH", 1, true))
+  local SHA = string.rep("a", 40)
+  local req = { nonce = "n1", sha = SHA }
+  check("main IS the commit the pre-merge gate passed: no post-merge run",
+        core.postMergeGateDue(req, { ["n1|" .. SHA] = { nonce = "n1", state = "passed" } }) == false)
+  check("...but a rebase that moved it (another commit on main): it runs",
+        core.postMergeGateDue(req, { ["n1|" .. string.rep("b", 40)] = { nonce = "n1", state = "passed" } }) == true)
+  check("...and so it does when the gate on that commit didn't pass",
+        core.postMergeGateDue(req, { ["n1|" .. SHA] = { nonce = "n1", state = "failed" } }) == true)
+  check("...and still never for a request whose pre-merge gate didn't run here", core.postMergeGateDue(req, {}) == false)
+end
+
 -- ---- An idle session's mail goes by its waiter, not by typing (2026-12-11) ----
 do
   -- 2026-12-11 (M1, US-087): an idle session in a VS Code window shared with other sessions got

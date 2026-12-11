@@ -34,6 +34,8 @@ trap 'rm -rf "$CC_TEST_LOCK"' EXIT
 
 # how many suites run at once (2026-12-11, US-229) -- read before hermetic-env.sh drops every CC_*
 TEST_JOBS="${CC_TEST_JOBS:-6}"
+# ...and whether this run must be fresh (2026-12-11, US-228: Shepherd's pre-merge gate sets it)
+TEST_FRESH="${CC_SUITE_FRESH:-}"
 # a CC_* override set in the calling shell must not reach the suites
 . "$DIR/hermetic-env.sh"
 
@@ -70,6 +72,35 @@ if [ "$#" -gt 0 ]; then
   rm -f "$cc_out"
   if [ "$fail" -eq 0 ]; then echo "✅ ALL GREEN"; else echo "❌ SOME TESTS FAILED"; fi
   exit $fail
+fi
+
+# ---- the same code, the same answer (2026-12-11, US-228) ----
+# A unit ran this whole suite up to six times on the same code: before asking to merge, in
+# Shepherd's gate, after the rebase, on main after the fast-forward, in the post-merge gate, in make
+# deploy and make setup. A full run that passed on this exact code -- the commit's tree, with nothing
+# uncommitted and no untracked file -- is remembered in the repo's shared git dir (git-common-dir,
+# so every worktree sees it), and a later full run on that same code says so and runs nothing.
+# FORCE=1 runs everything anyway, and so does Shepherd's pre-merge gate (CC_SUITE_FRESH: its run is
+# its own evidence, D-5); file mode (above) always runs what it is given.
+CC_PASS_TREE=""; CC_PASS_DIR=""
+cc_pass_tree() { # the tree this checkout's code is, when nothing is uncommitted or untracked
+  local root="$DIR/.."
+  git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  [ -z "$(git -C "$root" status --porcelain --untracked-files=all 2>/dev/null)" ] || return 1
+  git -C "$root" rev-parse 'HEAD^{tree}' 2>/dev/null
+}
+if CC_PASS_TREE="$(cc_pass_tree)" && [ -n "$CC_PASS_TREE" ]; then
+  CC_PASS_DIR="$( (cd "$DIR/.." && cd "$(git rev-parse --git-common-dir)" && pwd) 2>/dev/null)/cc-suite-pass"
+else
+  CC_PASS_TREE=""
+fi
+if [ -n "$CC_PASS_TREE" ] && [ -z "${FORCE:-}" ] && [ -z "$TEST_FRESH" ] && [ -f "$CC_PASS_DIR/$CC_PASS_TREE" ]; then
+  read -r cc_when cc_checks cc_where < "$CC_PASS_DIR/$CC_PASS_TREE"
+  echo "✅ The full suite already passed on this exact code (tree ${CC_PASS_TREE:0:7}, $(( ( $(date +%s) - ${cc_when:-0} ) / 60 )) min ago, in ${cc_where:-?}): nothing to run. FORCE=1 runs it anyway."
+  echo "-- the full run on this exact code: ${cc_checks:-0} run, 0 failed --"
+  echo ""
+  echo "✅ ALL GREEN"
+  exit 0
 fi
 
 # ---- the suites (2026-12-11, US-229: several at a time) ----
@@ -154,6 +185,7 @@ S "== bash: README front page -- links resolve, every in-app feature is in the t
 S "== bash: the suite runs on Linux too -- no BSD-only stat in a test, and bash libraries are run with bash ==" 'bash "$DIR/portability.test.sh"'
 S "== bash: the suite refuses a second concurrent run in one checkout ==" 'bash "$DIR/run-lock.test.sh"'
 S "== bash: the suites run several at a time, each printed whole in list order with its time; S1 runs alone; a failure is named (2026-12-11) ==" 'bash "$DIR/run-parallel.test.sh"'
+S "== bash: a full run that passed on this exact code counts again -- in any worktree, after a fast-forward; never with uncommitted or untracked files, a red run, FORCE=1 or Shepherd's fresh gate (2026-12-11) ==" 'bash "$DIR/run-cache.test.sh"'
 S "== lua: no assignment to a for-loop variable (read-only in Lua 5.5) ==" 'lua "$DIR/loopvar.test.lua"'
 S "== lua: cc-core ==" 'lua "$DIR/core.test.lua"'
 S "== lua: local UTC offset under pinned time zones (tz-offset) ==" 'lua "$DIR/tz-offset.test.lua"'
@@ -351,6 +383,15 @@ while [ "$i" -lt "$N" ]; do
 done
 flush
 
+# a green run on clean code is remembered -- only if the code is still that same code now
+if [ "$fail" -eq 0 ] && [ -n "$CC_PASS_TREE" ] && [ "$(cc_pass_tree)" = "$CC_PASS_TREE" ]; then
+  cc_checks="$(cat "$OUTD"/*.out 2>/dev/null | grep -oE '^-- [^:]+: [0-9]+ run' | awk '{ s += $(NF - 1) } END { print s + 0 }')"
+  if mkdir -p "$CC_PASS_DIR" 2>/dev/null; then
+    printf '%s %s %s\n' "$(date +%s)" "$cc_checks" "$(cd "$DIR/.." && pwd)" > "$CC_PASS_DIR/$CC_PASS_TREE.tmp.$$" \
+      && mv "$CC_PASS_DIR/$CC_PASS_TREE.tmp.$$" "$CC_PASS_DIR/$CC_PASS_TREE"
+    find "$CC_PASS_DIR" -type f -mtime +30 -exec rm -f {} + 2>/dev/null   # old passes go after a month
+  fi
+fi
 echo "⏱ $N suites in $(( SECONDS - T0 ))s, $JOBS at a time. Slowest:"
 sort -rn "$OUTD/times" 2>/dev/null | head -n 5 | while IFS="$(printf '\t')" read -r s h; do echo "   ${s}s  $h"; done
 echo ""

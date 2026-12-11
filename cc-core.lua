@@ -2765,12 +2765,21 @@ end
 -- earlier (15:48 and before) each got a post-merge gate started right then, in the same main
 -- checkout, at the same moment -- a gate run on work nobody was still doing. `preRuns` is the
 -- pre-merge slot (records carrying the request's nonce).
+-- 2026-12-11 (US-228): and never when main IS the commit that pre-merge gate passed (a fast-forward):
+-- the same code already gave its answer. A rebase that moved it, or a gate that didn't pass, runs.
 function M.postMergeGateDue(req, preRuns)
   if type(req) ~= "table" or type(req.nonce) ~= "string" or req.nonce == "" then return false end
-  for _, g in pairs(preRuns or {}) do
-    if type(g) == "table" and g.nonce == req.nonce then return true end
+  local due = false
+  for gkey, g in pairs(preRuns or {}) do
+    if type(g) == "table" and g.nonce == req.nonce then
+      if g.state == "passed" and type(req.sha) == "string" and req.sha ~= ""
+         and gkey == req.nonce .. "|" .. req.sha then
+        return false
+      end
+      due = true
+    end
   end
-  return false
+  return due
 end
 
 -- One gate run per repo at a time, pre- and post-merge sharing the lane. The two retroactive
@@ -3006,8 +3015,11 @@ function M.mergeGateCmd(gate, dir, outFile)
   if type(dir) ~= "string" or dir == "" then return nil end
   if type(outFile) ~= "string" or outFile == "" then return nil end
   local function sq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+  -- 2026-12-11 (US-228): `fresh` (the pre-merge gate) -- Shepherd's own run, never a pass the unit's
+  -- run recorded for the same code (tests/run.sh reads CC_SUITE_FRESH; other suites ignore it)
+  local fresh = (gate.fresh == true) and "export CC_SUITE_FRESH=1; " or ""
   return "{ cd " .. sq(dir) .. " || { echo " .. M.GATE_NORUN_TOKEN .. ": cannot enter " .. sq(dir)
-    .. "; exit " .. M.TEST_LOCK_EXIT .. "; }; " .. run .. " ; } > " .. sq(outFile) .. " 2>&1"
+    .. "; exit " .. M.TEST_LOCK_EXIT .. "; }; " .. fresh .. run .. " ; } > " .. sq(outFile) .. " 2>&1"
 end
 
 -- The main checkout a merge lands in: the request's common dir without its .git.

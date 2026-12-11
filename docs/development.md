@@ -117,6 +117,14 @@ ends with the five slowest. A full run takes under two minutes instead of five t
 that can't share the machine goes on an `S1` line and runs alone, after the rest; none needs that
 today, since every suite works in its own temp dirs.
 
+**Same code, same answer** (2026-12-11). A full run that passes on clean code (the commit's tree, nothing
+uncommitted or untracked) is remembered in the repo's git dir (`<git-common-dir>/cc-suite-pass/`),
+so every worktree sees it. A later full run on that same code prints *already passed on this exact
+code*, with that run's check count, and runs nothing. That covers main after a fast-forward,
+`make deploy` and `make setup`. `FORCE=1 make test` runs it anyway, and so does Shepherd's pre-merge
+gate (it sets `CC_SUITE_FRESH`, since that run is its own evidence). Shepherd's post-merge gate
+doesn't run at all when main is the commit its pre-merge gate passed.
+
 Spawning is dry-run by default: the `ORCH_DRY_RUN` code constant (true) logs the launch command
 without running it, and only `spawn.live` turns real launching on.
 

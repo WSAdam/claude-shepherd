@@ -6042,7 +6042,8 @@ end
 function FX.mergeGateLaunch(slot, gkey, g)
   if g.state ~= "queued" then return g end
   local outFile = FX.scratchFile("mergegate")
-  local cmd = core.mergeGateCmd({ command = g.command, run = g.run }, g.dir, outFile)
+  -- 2026-12-11 (US-228): the pre-merge gate is Shepherd's own run, never a pass the unit recorded
+  local cmd = core.mergeGateCmd({ command = g.command, run = g.run, fresh = (g.where == "worktree") }, g.dir, outFile)
   if not cmd then g.state, g.why = "couldntRun", "no command"; return g end
   local gate, dir, where = { command = g.command, timeoutSeconds = g.timeoutSeconds }, g.dir, g.where
   g.state = "running"
@@ -6163,7 +6164,16 @@ end
 function FX.mergeGatePost(r, cfg)
   local gate = core.mergeGateFor(cfg, FX._mergeItems[r.key])
   if not gate then return nil end
-  if not core.postMergeGateDue(r, FX._mergeGates) then return nil end
+  if not core.postMergeGateDue(r, FX._mergeGates) then
+    -- 2026-12-11 (US-228): main is the very commit the pre-merge gate passed -- said once per merge
+    local k = tostring(r.nonce) .. "|samecode"
+    if FX._mergeGates[tostring(r.nonce) .. "|" .. tostring(r.sha)] and not FX._mergeAlerted[k] then
+      FX._mergeAlerted[k] = true
+      print("[cc-dashboard] ✅ post-merge gate skipped: main is " .. tostring(r.sha):sub(1, 7)
+        .. ", the very commit the pre-merge gate passed")
+    end
+    return nil
+  end
   local root, gkey = core.mergeMainRoot(r), core.mergeGateKey(r, r.sha)
   if not root or not gkey then return nil end
   -- a repo-declared gate reads the base again: after the merge, that is main's own gate

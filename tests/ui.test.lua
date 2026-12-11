@@ -3948,8 +3948,9 @@ do
   check("repo gate: ...and so does the post-merge gate, in the main checkout",
         post:find("FX.repoGateFor(FX._mergeGatesPost, gkey, gate, r, root)", 1, true) ~= nil)
   local launch = src:match("\nfunction FX%.mergeGateLaunch%(.-\n  return g\nend\n") or ""
+  -- 2026-12-11 requirement change (US-228): the launch also says whether the run must be fresh
   check("repo gate: the launch runs the built line while the review keeps the gate's name",
-        launch:find("core.mergeGateCmd({ command = g.command, run = g.run }, g.dir, outFile)", 1, true) ~= nil)
+        launch:find("core.mergeGateCmd({ command = g.command, run = g.run, fresh = (g.where == \"worktree\") }, g.dir, outFile)", 1, true) ~= nil)
   local prune = src:match("\nfunction FX%.mergeGatePrune%(.-\nend\n") or ""
   check("repo gate: a pruned gate record takes its scratch copy with it", prune:find("pcall(os.remove, g.script)", 1, true) ~= nil)
   check("repo gate: a post-merge gate still reading the base holds the tab",
