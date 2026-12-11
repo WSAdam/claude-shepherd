@@ -178,6 +178,10 @@ case "$EVENT" in
       HELD="$(cc_read_field "$KEY" '.tool_use_id')"
       if [ -z "$HELD" ] || [ "$HELD" = "$TOOL_ID" ]; then TOOL_CLEAR="1"; fi
       cc_todo_after "$KEY" "$TOOL_ID"   # pure bash unless cc_todo_before kept a snapshot for this call
+      # 2026-12-11 (US-230): a successful test run a capture gate names is recorded for the merge review
+      if [ "$EVENT" = "posttooluse" ]; then
+        case "$INPUT" in *'"Bash"'*) [ "$(cc_get "$INPUT" '.tool_name')" = "Bash" ] && cc_capture_test_run "$KEY" "$INPUT" "$CWD" ;; esac
+      fi
     fi
     # AskUserQuestion carries the multiple-choice questions in tool_input; capture
     # them so the panel can render the options (the session is now waiting on you).

@@ -4308,6 +4308,9 @@ function FX.removeStatus(key)
   -- 2026-12-07: the review's seen marks and line notes (FX.reviewWrite) and a torn write of it (cc_remove too)
   os.remove(mergeDir .. "/" .. key .. ".review.json")
   local rvtmp = key .. ".review.json.tmp."
+  -- 2026-12-11 (US-230): the session's captured test run (cc_capture_test_run) and a torn write of it
+  os.remove(mergeDir .. "/" .. key .. ".captured.json")
+  local cptmp = key .. ".captured.json.tmp."
   if FX._reviewState then FX._reviewState[key] = nil end
   if FX._checkers then FX._checkers[key] = nil end
   for _, fn in ipairs(FX.readDir(mergeDir)) do
@@ -4317,6 +4320,7 @@ function FX.removeStatus(key)
     if fn:sub(1, #ctmp) == ctmp then os.remove(mergeDir .. "/" .. fn) end
     if fn:sub(1, #ntmp) == ntmp then os.remove(mergeDir .. "/" .. fn) end
     if fn:sub(1, #rvtmp) == rvtmp then os.remove(mergeDir .. "/" .. fn) end
+    if fn:sub(1, #cptmp) == cptmp then os.remove(mergeDir .. "/" .. fn) end
   end
   -- Adam's answer to a held question (cc_remove drops the same files)
   os.remove(FX.ASK_DIR .. "/" .. key .. ".answer")
@@ -6150,6 +6154,14 @@ end
 function FX.mergeGate(r, facts, cfg)
   local gate = core.mergeGateFor(cfg, FX._mergeItems[r.key])
   if not gate then return nil end
+  -- 2026-12-11 (US-230): a capture gate runs nothing -- the unit's own run of its command, as
+  -- cc-status.sh's hook recorded it, is the pass for exactly this commit (core.capturedGate). No
+  -- capture yet: no gate at all, so Adam's Merge works as before and the grant waits for his click.
+  if gate.capture then
+    local rec
+    pcall(function() rec = core.json.decode(FX.readFile(FX.MERGE_DIR .. "/" .. r.key .. ".captured.json") or "null") end)
+    return (core.capturedGate(type(rec) == "table" and rec or nil, r, facts and facts.sha, gate.capture))
+  end
   local gkey = core.mergeGateKey(r, facts and facts.sha)
   if not gkey then return nil end
   gate = FX.repoGateFor(FX._mergeGates, gkey, gate, r, r.worktree)
@@ -6163,7 +6175,7 @@ end
 -- already on disk -- two of them at once, in one checkout, hours after the units were done.
 function FX.mergeGatePost(r, cfg)
   local gate = core.mergeGateFor(cfg, FX._mergeItems[r.key])
-  if not gate then return nil end
+  if not gate or gate.capture then return nil end   -- 2026-12-11: a capture gate never runs anything
   if not core.postMergeGateDue(r, FX._mergeGates) then
     -- 2026-12-11 (US-228): main is the very commit the pre-merge gate passed -- said once per merge
     local k = tostring(r.nonce) .. "|samecode"
@@ -21706,7 +21718,9 @@ local HTML = [[
       else if(gt.state === "running"){ gEl.textContent = gName + "Shepherd is running " + (gt.command || "") + "…"; }
       else if(gt.state === "queued"){ gEl.textContent = gName + (gt.command || "") + " is queued behind another run in this repo…"; }
       else if(gt.state === "reading"){ gEl.textContent = gName + "reading " + (gt.command || "") + "…"; }
-      else if(gt.state === "passed"){ gEl.textContent = gName + (gt.command || "") + " passed (Shepherd ran it)" + gateTestsText(gt.tests); }
+      // 2026-12-11 (US-230): a capture gate's pass is the unit's own run, recorded by Shepherd's hook
+      else if(gt.state === "passed"){ gEl.textContent = gName + (gt.command || "") + " passed ("
+        + (gt.captured ? "the unit's own run, captured by Shepherd's hook" : "Shepherd ran it") + ")" + gateTestsText(gt.tests); }
       // 2026-09-17: a suite that never started says nothing about the code -- say that, plainly,
       // instead of "the tests failed".
       else if(gt.state === "couldntRun"){

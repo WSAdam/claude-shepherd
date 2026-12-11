@@ -3948,6 +3948,9 @@ do
   check("repo gate: ...and so does the post-merge gate, in the main checkout",
         post:find("FX.repoGateFor(FX._mergeGatesPost, gkey, gate, r, root)", 1, true) ~= nil)
   local launch = src:match("\nfunction FX%.mergeGateLaunch%(.-\n  return g\nend\n") or ""
+  -- 2026-12-11 (US-230): a pass from the unit's own captured run never reads "Shepherd ran it"
+  check("capture gate: the review says a captured pass is the unit's own run",
+        src:find('(gt.captured ? "the unit\'s own run, captured by Shepherd\'s hook" : "Shepherd ran it")', 1, true) ~= nil)
   -- 2026-12-11 requirement change (US-228): the launch also says whether the run must be fresh
   check("repo gate: the launch runs the built line while the review keeps the gate's name",
         launch:find("core.mergeGateCmd({ command = g.command, run = g.run, fresh = (g.where == \"worktree\") }, g.dir, outFile)", 1, true) ~= nil)

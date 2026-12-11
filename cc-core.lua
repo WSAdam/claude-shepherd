@@ -2655,6 +2655,13 @@ function M.mergeGateFor(cfg, item)
   if type(gates) == "table" then
     local project = item.projectKey or item.project
     for _, g in ipairs(gates) do
+      -- 2026-12-11 (US-230): `capture` instead of `command` -- Shepherd runs nothing; the unit's own
+      -- run of that command, captured by its hook, is the pass (M.capturedGate)
+      local m0 = type(g) == "table" and type(g.match) == "table" and g.match or {}
+      if type(g) == "table" and type(g.capture) == "string" and g.capture:match("%S") and not g.command
+         and M.globEq(m0.project, project) and M.globEq(m0.group, item.group) and M.globEq(m0.key, item.key) then
+        return { capture = g.capture }
+      end
       if type(g) == "table" and type(g.command) == "string" and g.command ~= "" then
         local m = type(g.match) == "table" and g.match or {}
         if M.globEq(m.project, project) and M.globEq(m.group, item.group) and M.globEq(m.key, item.key) then
@@ -2672,6 +2679,60 @@ function M.mergeGateFor(cfg, item)
     return { repo = true, command = "./" .. M.REPO_GATE_FILE, timeoutSeconds = M.MERGE_GATE_TIMEOUT }
   end
   return nil
+end
+
+-- ---- A unit's own test run, captured, as its gate's pass (2026-12-11, US-230) --------------
+-- Chargeback Sentinel's units ran their full suite themselves before asking to merge, but with no
+-- gate Shepherd runs (Adam: a 3-4 minute run per unit is too slow) every batch merge there waited
+-- for his click. cc-status.sh's PostToolUse captures a SUCCESSFUL Bash run of a gate's `capture`
+-- command: its output tail, the worktree it ran in, the commit, and whether the tree was clean
+-- (cc-merge/<key>.captured.json). That run counts as the gate's pass for exactly that commit --
+-- evidence Shepherd's own hook recorded from the tool's result, never the session's prose (D-5).
+-- Did a captured output show tests passing and none failing? -> true, n | false, why.
+function M.capturedTestsGreen(output)
+  if type(output) ~= "string" then return false, "no output" end
+  local passed, failed, pos, len = 0, 0, 1, #output
+  while pos <= len do
+    local nl = output:find("\n", pos, true)
+    local line = output:sub(pos, (nl or (len + 1)) - 1)
+    pos = (nl or len) + 1
+    if line:find("\27", 1, true) then line = line:gsub("\27%[[%d;]*%a", "") end
+    local a, b = line:match("^ok | (%d+) passed[^|]*| (%d+) failed")                  -- deno
+    if not a then a, b = line:match("^FAILED | (%d+) passed[^|]*| (%d+) failed") ; if a then b = math.max(1, tonumber(b)) end end
+    if not a then a, b = line:match("^%-%- [^:]+: (%d+) run, (%d+) failed %-%-") end   -- this repo's run.sh
+    if not a then a, b = line:match("^test result: %a+%. (%d+) passed; (%d+) failed") end -- cargo
+    if a then passed, failed = passed + tonumber(a), failed + tonumber(b)
+    else
+      local p = line:match("^# pass (%d+)") or line:match("^ℹ pass (%d+)")              -- node --test
+      local f = line:match("^# fail (%d+)") or line:match("^ℹ fail (%d+)")
+      if p then passed = passed + tonumber(p) end
+      if f then failed = failed + tonumber(f) end
+      if line:match("^%s*Tests:.-(%d+) failed") or line:match("^❌ SOME TESTS FAILED") then failed = failed + 1 end
+      local jp = line:match("^%s*Tests:.-(%d+) passed")                                 -- jest
+      if jp and not line:match("failed") then passed = passed + tonumber(jp) end
+    end
+  end
+  if failed > 0 then return false, failed .. " failed" end
+  if passed <= 0 then return false, "no passing tests in its output" end
+  return true, passed
+end
+
+-- The captured record as this request's gate: { state = "passed", captured, command, tests } when
+-- it is the capture command, run in the request's worktree, on exactly `sha`, with nothing
+-- uncommitted, and green; else nil, why.
+function M.capturedGate(rec, req, sha, capture)
+  if type(rec) ~= "table" then return nil, "the unit hasn't run it on this commit" end
+  if type(req) ~= "table" or type(capture) ~= "string" or capture == "" then return nil, "no capture gate" end
+  if type(rec.command) ~= "string" or not rec.command:find(capture, 1, true) then return nil, "its last test run wasn't " .. capture end
+  if M.normDir(rec.top or "") ~= M.normDir(req.worktree or "") then return nil, "it ran in another checkout" end
+  if type(sha) ~= "string" or type(rec.head) ~= "string" or rec.head:lower() ~= sha:lower() then
+    return nil, "it ran on another commit"
+  end
+  if rec.clean ~= true then return nil, "it ran with uncommitted changes" end
+  local ok, n = M.capturedTestsGreen(rec.output)
+  if not ok then return nil, "its output: " .. tostring(n) end
+  return { state = "passed", captured = true, command = capture, testsSeen = { seen = "counted", n = n },
+           at = tonumber(rec.at) }
 end
 
 -- ---- The repo-declared gate (2026-09-29, build program unit 19) ----------------------------
@@ -3666,7 +3727,9 @@ function M.mergeView(req, rd, facts, q, gate, checker, redFirst)
                why = (type(gate.why) == "string" and gate.why ~= "") and capChars(gate.why, 200) or nil,
                label = gate.repo and M.REPO_GATE_LABEL or nil,
                -- 2026-12-07: how many tests a green run saw (M.gateTestsSeen) -- report only
-               tests = (gate.state == "passed") and M.gateTestsView(gate.testsSeen) or nil }
+               tests = (gate.state == "passed") and M.gateTestsView(gate.testsSeen) or nil,
+               -- 2026-12-11 (US-230): the pass is the unit's own run, captured (M.capturedGate)
+               captured = (gate.captured == true) or nil }
   end
   -- 2026-09-29: a diff that edits the repo's declared gate -- WARN ONLY, like the claim check.
   if req.phase == "requested" and type(facts) == "table" and facts.gateFile then

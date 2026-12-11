@@ -16296,6 +16296,43 @@ do
   check("...and still never for a request whose pre-merge gate didn't run here", core.postMergeGateDue(req, {}) == false)
 end
 
+-- ---- A unit's own test run, captured, as its gate's pass (2026-12-11) ----
+do
+  -- 2026-12-11 (US-230): Chargeback Sentinel has no gate Shepherd runs (Adam: a ~3-4 min run per
+  -- unit is too slow), so every batch merge there waited for his click ("no test gate passed for
+  -- this commit"). A gate entry with `capture` instead of `command` runs nothing: Shepherd's hook
+  -- captures the unit's own run of that command, and it counts for that exact commit.
+  local cfg = { merge = { gates = { { match = { project = "*ChargebackSentinel*" }, capture = "deno task test" } } } }
+  local g = core.mergeGateFor(cfg, { project = "ChargebackSentinel" })
+  check("a capture gate is found for its project, and runs nothing", g and g.capture == "deno task test" and g.command == nil)
+  local WT, SHA = "/r/CBS/.claude/worktrees/u1", string.rep("a", 40)
+  local req = { worktree = WT, branch = "feat/u1", nonce = "n1" }
+  local GREEN = "Check file:///r/CBS/x.test.ts\nok | 7257 passed (1 step) | 0 failed (2m53s)\n"
+  local rec = { command = "deno task test > /tmp/t.txt 2>&1; tail -1 /tmp/t.txt", top = WT, head = SHA, clean = true, output = GREEN }
+  local gate = core.capturedGate(rec, req, SHA, "deno task test")
+  check("the unit's own green run on this commit, clean, counts as the gate's pass",
+        gate and gate.state == "passed" and gate.captured == true and gate.command == "deno task test")
+  check("...with the tests it saw", gate and gate.testsSeen and gate.testsSeen.seen == "counted" and gate.testsSeen.n == 7257)
+  local view = core.mergeView({ phase = "requested", branch = "feat/u1", base = "master", worktree = WT, nonce = "n1" },
+    nil, { sha = SHA }, {}, gate)
+  check("the review shows it as the unit's own run, captured, with its count",
+        view and view.gate and view.gate.captured == true and view.gate.state == "passed"
+        and view.gate.tests and view.gate.tests.n == 7257)
+  local function why(r, sha) local x, w = core.capturedGate(r, req, sha or SHA, "deno task test"); return x == nil and w or "counted" end
+  local function with(t) local r = {}; for k, v in pairs(rec) do r[k] = v end; for k, v in pairs(t) do r[k] = v end; return r end
+  check("a run with a failure never counts", why(with({ output = "FAILED | 7255 passed | 2 failed (2m50s)\n" })) ~= "counted")
+  check("...nor one whose output shows no tests", why(with({ output = "done\n" })) ~= "counted")
+  check("...nor one with uncommitted changes", why(with({ clean = false })) ~= "counted")
+  check("...nor one on another commit", why(rec, string.rep("b", 40)) ~= "counted")
+  check("...nor one in another worktree", why(with({ top = "/r/CBS/.claude/worktrees/u2" })) ~= "counted")
+  check("...nor another command", why(with({ command = "deno task check" })) ~= "counted")
+  check("...nor nothing at all", why(nil) ~= "counted")
+  check("a node --test run counts the same way", core.capturedTestsGreen("# tests 12\n# pass 12\n# fail 0\n") == true)
+  check("...and its failures don't", core.capturedTestsGreen("# tests 12\n# pass 11\n# fail 1\n") == false)
+  check("this repo's own run counts", core.capturedTestsGreen("-- a.test.lua: 5 run, 0 failed --\n✅ ALL GREEN\n") == true)
+  check("...and a failed one doesn't", core.capturedTestsGreen("-- a.test.lua: 5 run, 1 failed --\n❌ SOME TESTS FAILED\n") == false)
+end
+
 -- ---- An idle session's mail goes by its waiter, not by typing (2026-12-11) ----
 do
   -- 2026-12-11 (M1, US-087): an idle session in a VS Code window shared with other sessions got

@@ -207,6 +207,29 @@ the same queue and lane as above. A matching `merge.gates` entry always wins.
 - A diff that edits `.worktree-check` gets a warning line in the review, whether or not the repo
   gate ran. It's a hint like the claim check below, and it blocks nothing.
 
+#### Count the unit's own test run instead (a capture gate)
+
+A repo whose suite is too slow to run a second time can take the unit's own run instead
+(2026-12-11). An entry with `capture` in place of `command` runs nothing:
+
+```json
+"merge": { "gates": [
+  { "match": { "project": "*ChargebackSentinel*" }, "capture": "deno task test" }
+] }
+```
+
+- When the unit's session runs a command containing `deno task test` and it succeeds, Shepherd's
+  own hook (`cc-status.sh`, on PostToolUse) records the command, the last 4,000 characters of its
+  output, the worktree, the commit and whether anything was uncommitted or untracked.
+- That run counts as the gate's pass only for the exact commit the review describes, in the unit's
+  own worktree, with a clean tree, and only when the output's own summary shows tests passing and
+  none failing. The review says *passed (the unit's own run, captured by Shepherd's hook)*, with
+  the count.
+- With no such run yet there is no gate: **Merge** works as always, and a batch's grant waits for
+  your click, as it would without a gate. Nothing runs after the merge either.
+- The summary line has to reach the command's output. A run whose output went only to a file
+  (`> out.txt` with nothing printed) shows no tests and doesn't count.
+
 #### The red-first proof: do the new tests fail without the fix?
 
 A green gate proves the suite passes **with** the unit's change. It doesn't prove the unit's new

@@ -124,6 +124,7 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `merge.repoGate` | `false` | | [A repo can declare its own gate](merging-and-batches.md#a-repo-can-declare-its-own-gate) |
 | `merge.grantWaitsFor` | every category | every category | [Grant grading](merging-and-batches.md#grant-grading-a-risky-merge-waits-for-your-click) |
 | `merge.gates[].redFirstCommand` | none | | [The red-first proof](merging-and-batches.md#the-red-first-proof-do-the-new-tests-fail-without-the-fix) |
+| `merge.gates[].capture` | none: in place of `command`, the unit's own successful run of this command, captured by Shepherd's hook, is the gate's pass | | [A capture gate](merging-and-batches.md#count-the-units-own-test-run-instead-a-capture-gate) |
 | `radar.enabled` / `refreshSeconds` | `true` / `120` (at least 30) | | [The overlap radar](merging-and-batches.md#the-overlap-radar) |
 | `branchDiff.enabled` / `refreshSeconds` | `true` / `120` (at least 30) | | [What a worktree did since it branched](fleet.md#what-a-worktree-did-since-it-branched) |
 | `merge.mainMovedNotice` | `true` | | [Main moved](merging-and-batches.md#main-moved-sibling-worktrees-hear-about-a-merge) |

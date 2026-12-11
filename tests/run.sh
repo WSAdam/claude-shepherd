@@ -186,6 +186,7 @@ S "== bash: the suite runs on Linux too -- no BSD-only stat in a test, and bash 
 S "== bash: the suite refuses a second concurrent run in one checkout ==" 'bash "$DIR/run-lock.test.sh"'
 S "== bash: the suites run several at a time, each printed whole in list order with its time; S1 runs alone; a failure is named (2026-12-11) ==" 'bash "$DIR/run-parallel.test.sh"'
 S "== bash: a full run that passed on this exact code counts again -- in any worktree, after a fast-forward; never with uncommitted or untracked files, a red run, FORCE=1 or Shepherd's fresh gate (2026-12-11) ==" 'bash "$DIR/run-cache.test.sh"'
+S "== bash: a unit's own test run, captured by the PostToolUse hook for a capture gate -- command, output tail, checkout, commit, clean; nothing for other commands or tools (cc-status.sh, 2026-12-11) ==" 'bash "$DIR/capture.test.sh"'
 S "== lua: no assignment to a for-loop variable (read-only in Lua 5.5) ==" 'lua "$DIR/loopvar.test.lua"'
 S "== lua: cc-core ==" 'lua "$DIR/core.test.lua"'
 S "== lua: local UTC offset under pinned time zones (tz-offset) ==" 'lua "$DIR/tz-offset.test.lua"'

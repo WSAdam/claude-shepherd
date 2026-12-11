@@ -711,6 +711,7 @@ cc_remove() {
     "$CC_MERGE_DIR/$1.checker.json" "$CC_MERGE_DIR/$1.checker.json".tmp.* \
     "$CC_MERGE_DIR/$1.notyet" "$CC_MERGE_DIR/$1.notyet".tmp.* \
     "$CC_MERGE_DIR/$1.review.json" "$CC_MERGE_DIR/$1.review.json".tmp.* \
+    "$CC_MERGE_DIR/$1.captured.json" "$CC_MERGE_DIR/$1.captured.json".tmp.* \
     "$CC_ASK_DIR/$1.answer" "$CC_ASK_DIR/$1.answer".claim.* \
     "$CC_ASK_DIR/$1.answer".tmp.* \
     "$CC_NOTES_DIR/$1.due-at" "$CC_NOTES_DIR/$1.due-at".tmp.* "$CC_NOTES_DIR/$1.notes-asked" \
@@ -2766,6 +2767,43 @@ cc_todo_before() { # $1 key, $2 hook input, $3 cwd
 # After the tool call (PostToolUse / PostToolUseFailure): the open items each kept TODO.md holds now
 # that it didn't hold before go on the session's record, CC_GUARD_DIR/<key>.todo-added (path US text,
 # each once). Pure bash until a before-snapshot exists for this call.
+# ---- A unit's own test run, captured (2026-12-11, US-230) ----------------------------------
+# cc-status.sh's PostToolUse (a tool call that SUCCEEDED) hands a Bash run here. When its command
+# contains a merge gate's `capture` command (merge.gates in cc-config.json -- a gate Shepherd doesn't
+# run itself), what Shepherd needs to count it as that commit's gate pass goes in
+# cc-merge/<key>.captured.json: the command, the output's last 4000 characters, the checkout it ran
+# in, its commit and whether nothing was uncommitted or untracked. core.capturedGate decides. Costs
+# nothing for most commands: the config is read only when the command mentions "test" at all.
+cc_capture_test_run() { # $1 key, $2 hook input, $3 cwd
+  local key="$1" input="$2" cwd="$3" cmd caps cap hit="" top head clean tmp
+  case "$key" in ''|.|..|*/*) return 0 ;; esac
+  cc_have_jq || return 0
+  cmd="$(cc_get "$input" '.tool_input.command')"
+  case "$cmd" in *test*) ;; *) return 0 ;; esac
+  [ -f "$CC_CONFIG_FILE" ] || return 0
+  caps="$(jq -r '[.merge.gates[]? | select(type == "object" and (.command | not)) | .capture | strings] | .[]' "$CC_CONFIG_FILE" 2>/dev/null)"
+  [ -n "$caps" ] || return 0
+  while IFS= read -r cap; do
+    [ -n "$cap" ] || continue
+    case "$cmd" in *"$cap"*) hit="$cap"; break ;; esac
+  done <<EOF
+$caps
+EOF
+  [ -n "$hit" ] || return 0
+  top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  head="$(git -C "$cwd" rev-parse HEAD 2>/dev/null)" || return 0
+  if [ -z "$(git -C "$cwd" status --porcelain --untracked-files=all 2>/dev/null)" ]; then clean=true; else clean=false; fi
+  mkdir -p "$CC_MERGE_DIR" 2>/dev/null || return 0
+  tmp="$CC_MERGE_DIR/$key.captured.json.tmp.$$"
+  if printf '%s' "$input" | jq -c --arg top "$top" --arg head "$head" --argjson clean "$clean" --argjson at "$(cc_now)" \
+       '{v:1, command:(.tool_input.command // ""), top:$top, head:$head, clean:$clean, at:$at,
+         output:(((.tool_response.stdout // "") + "\n" + (.tool_response.stderr // "")) | .[-4000:])}' > "$tmp" 2>/dev/null; then
+    mv "$tmp" "$CC_MERGE_DIR/$key.captured.json" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
+
 cc_todo_after() { # $1 key, $2 tool_use_id
   local pre added have
   case "$1" in ''|.|..|*/*) return 0 ;; esac

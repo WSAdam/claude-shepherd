@@ -1152,5 +1152,39 @@ do
   os.remove(MD .. "/ld2.json"); os.remove(T .. "/status/ld2.json"); os.remove(T .. "/status/ld1.json")
 end
 
+-- ---- a capture gate: the unit's own run, captured, is the pass (2026-12-11, US-230) ----
+-- 2026-12-11: Chargeback Sentinel has no gate Shepherd runs (Adam: a 3-4 min run per unit is too
+-- slow), so every batch merge there waited for his click. A gate with `capture` runs nothing; the
+-- unit's own run of that command, recorded by cc-status.sh's hook, counts for that exact commit.
+do
+  local cfg = json.decode(read(T .. "/.claude/cc-config.json"))
+  table.insert(cfg.merge.gates, { match = { project = "/r/CAP/*" }, capture = "deno task test" })
+  write(T .. "/.claude/cc-config.json", json.encode(cfg))
+  local SHA = string.rep("c", 40)
+  local wt = newUnit("cap1", "/r/CAP", "feat/cap1", SHA, 795, 995)
+  tick(); tick()
+  local m = (items().cap1 or {}).merge or {}
+  check("a capture gate with no captured run yet: no gate, and Adam can merge as before", m.ready == true and m.gate == nil)
+  check("...and Shepherd runs nothing for it", #gateTasks("deno task test") == 0)
+  write(MD .. "/cap1.captured.json", json.encode({ v = 1, command = "deno task test > /tmp/t.txt 2>&1; tail -1 /tmp/t.txt",
+    top = wt, head = SHA, clean = true, at = now, output = "ok | 9 passed (1 step) | 0 failed (4s)\n" }))
+  tick()
+  m = (items().cap1 or {}).merge or {}
+  check("the unit's own green run on this commit: the gate passed, from the captured run  (" .. json.encode(m.gate or {}) .. ")",
+        m.gate and m.gate.state == "passed" and m.gate.captured == true and m.gate.tests and m.gate.tests.n == 9)
+  check("...still without Shepherd running anything", #gateTasks("deno task test") == 0)
+  write(MD .. "/cap1.captured.json", json.encode({ v = 1, command = "deno task test", top = wt, head = string.rep("d", 40),
+    clean = true, at = now, output = "ok | 9 passed | 0 failed\n" }))
+  tick()
+  m = (items().cap1 or {}).merge or {}
+  check("a captured run on another commit doesn't count", m.gate == nil)
+  local r = json.decode(read(MD .. "/cap1.json"))
+  r.phase, r.sha, r.doneAt = "merged", SHA, now
+  write(MD .. "/cap1.json", json.encode(r))
+  tick(); tick()
+  check("after the merge, a capture gate runs nothing on main either", #gateTasks("deno task test") == 0)
+  os.remove(MD .. "/cap1.json"); os.remove(MD .. "/cap1.captured.json"); os.remove(T .. "/status/cap1.json")
+end
+
 check("the whole flow never focused a window or pressed a key", taps == 0 and focusCalls == 0)
 finish()
