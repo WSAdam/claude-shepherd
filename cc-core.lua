@@ -3482,6 +3482,10 @@ end
 function M.sanitizeReviewState(t)
   local out = { seen = {}, notes = {} }
   if type(t) ~= "table" then return out end
+  -- 2026-12-11: the commit Adam said Not yet to, Shepherd's own record of it (M.reviewNotYet)
+  if type(t.notyet) == "table" and reviewHexId(t.notyet.head) then
+    out.notyet = { head = t.notyet.head:lower(), at = tonumber(t.notyet.at) }
+  end
   if type(t.seen) == "table" then
     local n = 0
     for p, b in pairs(t.seen) do
@@ -3522,7 +3526,32 @@ end
 
 function M.encodeReviewState(state, req)
   local s = M.sanitizeReviewState(state)
-  return M.json.encode({ v = 1, worktree = req.worktree, branch = req.branch, seen = s.seen, notes = s.notes })
+  return M.json.encode({ v = 1, worktree = req.worktree, commonDir = req.commonDir, branch = req.branch,
+                         seen = s.seen, notes = s.notes, notyet = s.notyet })
+end
+
+-- ---- A review's memory belongs to the unit, not its session (2026-12-11) ----
+-- M1, US-208/209: the seen marks, the line notes and the Not yet commit lived in files keyed by the
+-- SESSION, and a /clear ends that session (SessionEnd's cc_remove deleted them) while the unit asks
+-- again under a new key. Shepherd's own state is now the UNIT's: cc-merge/units/<slug>.review.json,
+-- named by its worktree (one unit per worktree at a time; the file's branch is checked on read).
+-- Neither session remover touches it; it goes when the unit merges or its finished request is
+-- dismissed, or after M.REVIEW_UNIT_KEEP_DAYS unwritten (FX.reviewUnitsPrune).
+M.REVIEW_UNIT_KEEP_DAYS = 30
+function M.reviewUnitSlug(worktree)
+  if type(worktree) ~= "string" or worktree:sub(1, 1) ~= "/" then return nil end
+  local slug = M.normDir(worktree):gsub("^/+", ""):gsub("[^%w._-]", "_")
+  if slug == "" then return nil end
+  return slug
+end
+
+-- The Not yet record the review leads with when the session's own <key>.notyet is gone (a /clear):
+-- built from Shepherd's state for this request's unit, in the shape M.reviewSince reads.
+function M.reviewNotYet(state, req)
+  if type(state) ~= "table" or type(state.notyet) ~= "table" or type(req) ~= "table" then return nil end
+  if not reviewHexId(state.notyet.head) then return nil end
+  return { worktree = M.normDir(req.worktree), commonDir = M.normDir(req.commonDir), branch = req.branch,
+           head = state.notyet.head:lower(), at = state.notyet.at }
 end
 
 -- One line note as the unit reads it: path:line -- note (a removed line says so: its number is

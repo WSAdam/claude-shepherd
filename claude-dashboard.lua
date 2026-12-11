@@ -6938,10 +6938,17 @@ function FX.mergeHold(key, note)
   local text = core.reviewHoldNote(tostring(note or ""), st and st.notes or {})
   local ok, r = FX.writeMergeDecision(key, "hold", text)
   if ok then FX.mergeAlert("✋ Not yet: " .. r.branch .. " stays in its worktree") else FX.mergeAlert("⚠️ That merge request is gone") end
-  -- sent: the notes are delivered; the seen marks stay for the unit's next ask
-  if ok and st and #st.notes > 0 then
-    print("[cc-dashboard] ✅ review: " .. #st.notes .. " line note(s) went back to " .. r.branch .. " with Not yet")
-    FX.reviewWrite(key, r0, { seen = st.seen, notes = {} })
+  -- sent: the notes are delivered; the seen marks stay for the unit's next ask. 2026-12-11: so does
+  -- the commit this Not yet was said to (the head the review showed), in the UNIT's state -- the
+  -- session's own <key>.notyet goes with a /clear, and the next review leads with what changed since.
+  if ok and st then
+    if #st.notes > 0 then
+      print("[cc-dashboard] ✅ review: " .. #st.notes .. " line note(s) went back to " .. r.branch .. " with Not yet")
+    end
+    local facts = FX.mergeFacts(r0)
+    local head = (type(facts) == "table" and facts.sha) or r0.head
+    FX.reviewWrite(key, r0, { seen = st.seen, notes = {},
+                              notyet = head and { head = head, at = FX.now() } or st.notyet })
   end
   -- 2026-09-29: Adam's Not yet note is a correction the coach should read (its log, not a transcript)
   if ok and text:match("%S") then
@@ -6977,7 +6984,7 @@ function FX.mergeDiff(key, view)
   local sha = facts and facts.sha
   local cmd, id, since
   if view == "delta" then
-    since = core.reviewSince(r, FX.notYetFor(key), sha)
+    since = core.reviewSince(r, FX.reviewNotYetFor(key, r), sha)
     if not since or since.same then return FX.mergeDiffPush({ key = key, view = view, none = true }) end
     cmd, id = core.reviewDeltaCmd(r, since.from, since.to), since.from .. ".." .. since.to
   else
@@ -7025,22 +7032,55 @@ function FX.notYetFor(key)
   return core.parseNotYet(FX.readFile(FX.MERGE_DIR .. "/" .. key .. ".notyet"))
 end
 
--- The seen marks and line notes: Shepherd's own <key>.review.json, kept per unit (its worktree and
--- branch) across Not yets until the merge.
+-- The seen marks, the line notes and the commit Adam said Not yet to: Shepherd's own state, kept per
+-- unit across Not yets until the merge. 2026-12-11 (M1, US-208/209): it is the UNIT's file,
+-- cc-merge/units/<slug>.review.json (core.reviewUnitSlug), no longer <key>.review.json -- a /clear
+-- ends the session that key belonged to, and SessionEnd's cc_remove deleted it with the rest.
+-- <key>.review.json is still read once, as a fallback, so a review saved before the change survives.
 function FX.reviewFile(key) return FX.MERGE_DIR .. "/" .. key .. ".review.json" end
+function FX.reviewUnitFile(r)
+  local slug = r and core.reviewUnitSlug(r.worktree)
+  return slug and (FX.MERGE_DIR .. "/units/" .. slug .. ".review.json") or nil
+end
 function FX.reviewLoad(key, r)
   local c = FX._reviewState[key]
   if c and c.worktree == r.worktree and c.branch == r.branch then return c.state end
-  local st = core.parseReviewState(FX.readFile(FX.reviewFile(key)), r)
+  local uf = FX.reviewUnitFile(r)
+  local raw = uf and FX.readFile(uf) or nil
+  if not raw then raw = FX.readFile(FX.reviewFile(key)) end
+  local st = core.parseReviewState(raw, r)
   FX._reviewState[key] = { worktree = r.worktree, branch = r.branch, state = st }
   return st
 end
 function FX.reviewWrite(key, r, st)
   local clean = core.sanitizeReviewState(st)
-  local ok = FX.writeFileAtomic(FX.reviewFile(key), core.encodeReviewState(clean, r))
+  local uf = FX.reviewUnitFile(r)
+  local ok = uf and FX.writeFileAtomic(uf, core.encodeReviewState(clean, r)) or false
   if ok then FX._reviewState[key] = { worktree = r.worktree, branch = r.branch, state = clean }
-  else print("[cc-dashboard] ❌ review: couldn't write " .. FX.reviewFile(key)) end
+  else print("[cc-dashboard] ❌ review: couldn't write " .. tostring(uf or "a review file (no worktree)")) end
   return ok
+end
+-- The Not yet record the review leads with: the session's own <key>.notyet (cc-merge.sh), or, once
+-- a /clear has taken that, Shepherd's record in the unit's state (core.reviewNotYet).
+function FX.reviewNotYetFor(key, r)
+  return FX.notYetFor(key) or core.reviewNotYet(FX.reviewLoad(key, r), r)
+end
+-- Unit review files nobody has written for core.REVIEW_UNIT_KEEP_DAYS go (an abandoned worktree's).
+-- Looked at once every 10 minutes; a file whose age can't be read stays.
+function FX.reviewUnitsPrune(now)
+  if (FX._reviewUnitsPrunedAt or 0) + 600 > now then return end
+  FX._reviewUnitsPrunedAt = now
+  local dir = FX.MERGE_DIR .. "/units"
+  for _, fn in ipairs(FX.readDir(dir)) do
+    if fn:match("%.review%.json$") then
+      local mt
+      pcall(function() mt = hs.fs.attributes(dir .. "/" .. fn, "modification") end)
+      if tonumber(mt) and now - mt > core.REVIEW_UNIT_KEEP_DAYS * 86400 then
+        os.remove(dir .. "/" .. fn)
+        print("[cc-dashboard] 🧹 review: dropped " .. fn .. " (unwritten for " .. core.REVIEW_UNIT_KEEP_DAYS .. " days)")
+      end
+    end
+  end
 end
 -- The panel's whole review state (review-save): only for a request that is asking.
 function FX.reviewSave(key, text)
@@ -7051,13 +7091,18 @@ function FX.reviewSave(key, text)
     print("[cc-dashboard] ⚠️ review: a save from the panel that isn't JSON, ignored")
     return false
   end
+  -- 2026-12-11: the panel saves marks and notes; the Not yet commit is Shepherd's own field, kept
+  t.notyet = (FX.reviewLoad(key, r) or {}).notyet
   return FX.reviewWrite(key, r, t)
 end
--- The unit merged (or its session is gone): its review state and diffs go.
-function FX.reviewDrop(key)
+-- The unit merged (or its finished request was dismissed): its review state and diffs go -- the
+-- unit's file (2026-12-11) and an old per-session one.
+function FX.reviewDrop(key, r)
   FX._reviewState[key] = nil
   FX._reviewDiffs[key .. "|delta"], FX._reviewDiffs[key .. "|full"] = nil, nil
   os.remove(FX.reviewFile(key))
+  local uf = FX.reviewUnitFile(r)
+  if uf then os.remove(uf) end
 end
 
 -- After a merge: close the session's tab through the tab bridge -- only once Shepherd's own
@@ -7385,6 +7430,7 @@ function FX.mergeDismiss(key)
   os.remove(FX.MERGE_DIR .. "/" .. key .. ".json")
   os.remove(FX.MERGE_DIR .. "/" .. key .. ".decision")
   os.remove(FX.checkerFile(key)); FX._checkers[key] = nil   -- its checker verdict goes with it
+  FX.reviewDrop(key, r)   -- 2026-12-11: and the unit's review memory (seen marks, notes, Not yet)
   print("[cc-dashboard] 🧹 dismissed the finished merge of " .. tostring(r.branch) .. " (" .. tostring(r.phase) .. ")")
   return true
 end
@@ -7416,6 +7462,8 @@ function FX.annotateMerges(list, cfg, bannerOn)
     if not (reqs[rk] and reqs[rk].phase == "requested") then FX._reviewDiffs[slot] = nil end
   end
   for rk in pairs(FX._reviewState) do if not reqs[rk] then FX._reviewState[rk] = nil end end
+  -- 2026-12-11: a unit's review file outlives its sessions; an abandoned one goes after a month
+  pcall(FX.reviewUnitsPrune, FX.now())
   FX.mergeGatePrune(reqs)
   FX.redFirstPrune(reqs)
   FX.gateBlamePrune(reqs)
@@ -7533,10 +7581,11 @@ function FX.annotateMerges(list, cfg, bannerOn)
     -- seen marks and line notes; both go once the unit has merged
     local since, review
     if r.phase == "requested" and not landed then
-      since = core.reviewSince(r, FX.notYetFor(key), facts and facts.sha)
+      -- 2026-12-11: the session's own Not yet record, or the unit's once a /clear took that
+      since = core.reviewSince(r, FX.reviewNotYetFor(key, r), facts and facts.sha)
       review = FX.reviewLoad(key, r)
     elseif r.phase == "merged" or r.phase == "merged-dirty" then
-      FX.reviewDrop(key)
+      FX.reviewDrop(key, r)
     end
     local hold = FX._checkerHolds[key]
     it.merge = core.mergeView(r, rd, facts, { queued = q.queued[key], sent = FX._mergeSent[key] ~= nil,

@@ -16243,5 +16243,35 @@ do
   check("nothing to read: no", core.detailPromptFirst(nil, NOW) == false)
 end
 
+-- ---- A merge review's memory belongs to the unit, not its session (2026-12-11) ----
+do
+  -- 2026-12-11 (M1, US-208/209): the seen marks, the line notes and the Not yet commit lived in
+  -- files keyed by the SESSION (<key>.review.json, <key>.notyet). A /clear ends that session --
+  -- SessionEnd's cc_remove deleted both -- and the unit asks again under a new key, so the next
+  -- review lost the marks, the unsent notes and its "since your Not yet" delta.
+  local WT, REPO, BR = "/r/A/.claude/worktrees/u1", "/r/A/.git", "feat/u1"
+  local SHA_A, SHA_C = string.rep("a", 40), string.rep("c", 40)
+  local s1 = core.reviewUnitSlug(WT)
+  check("a unit's review file is named by its worktree  (" .. tostring(s1) .. ")", type(s1) == "string" and s1 ~= "" and not s1:find("/", 1, true))
+  eq("...the same with a trailing slash", core.reviewUnitSlug(WT .. "/"), s1)
+  check("...and different for another worktree", core.reviewUnitSlug("/r/A/.claude/worktrees/u2") ~= s1)
+  check("...and none for a path that isn't absolute", core.reviewUnitSlug("worktrees/u1") == nil and core.reviewUnitSlug("") == nil
+        and core.reviewUnitSlug(nil) == nil)
+  local req = { worktree = WT, commonDir = REPO, branch = BR, base = "main", phase = "requested" }
+  local st = { seen = { ["app.lua"] = string.rep("2", 40) }, notes = {}, notyet = { head = SHA_A, at = 1796900000 } }
+  local back = core.parseReviewState(core.encodeReviewState(st, req), req)
+  check("Shepherd's own review state keeps the commit Adam said Not yet to", back.notyet and back.notyet.head == SHA_A)
+  check("...beside the seen marks", back.seen["app.lua"] == string.rep("2", 40))
+  local ny = core.reviewNotYet(back, req)
+  check("...and gives the review what it leads with when the session's own record is gone",
+        ny and ny.head == SHA_A and ny.worktree == WT and ny.branch == BR and ny.commonDir == REPO)
+  local since = core.reviewSince(req, ny, SHA_C)
+  check("...since that commit, to the head now", since and since.from == SHA_A and since.to == SHA_C and not since.same)
+  check("a Not yet head that isn't a commit id is dropped", core.sanitizeReviewState({ notyet = { head = "main; rm x" } }).notyet == nil)
+  check("no Not yet recorded: nothing to lead with", core.reviewNotYet(core.sanitizeReviewState({ seen = {} }), req) == nil)
+  check("a state for another branch is not this unit's", core.parseReviewState(core.encodeReviewState(st, req),
+        { worktree = WT, commonDir = REPO, branch = "feat/other" }).notyet == nil)
+end
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

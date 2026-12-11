@@ -145,8 +145,13 @@ local ok, err = quiet(function() dofile(ROOT .. "claude-dashboard.lua") end)
 check("the dashboard loads and runs its first refresh", ok)
 if not ok then print("       " .. tostring(err)); finish() end
 local fx = rawget(_G, "__ccDashboard").fx
+local core = rawget(_G, "__ccDashboard").core
+-- 2026-12-11 (requirement change, M1 US-208/209): the review's memory is the UNIT's file, named by
+-- its worktree, no longer <key>.review.json -- a /clear ends the session that key belonged to
+local UNITFILE = MD .. "/units/" .. tostring(core.reviewUnitSlug and core.reviewUnitSlug(WT)) .. ".review.json"
+os.execute('mkdir -p "' .. MD .. '/units"')   -- the stubbed hs.fs.mkdir makes nothing
 local function tick() return quiet(function() fx._refreshBody() end) end
-local function item() for _, it in ipairs(fx._shownItems or {}) do if it.key == "u1" then return it end end end
+local function item(key) key = key or "u1"; for _, it in ipairs(fx._shownItems or {}) do if it.key == key then return it end end end
 local function post(tbl) return quiet(function() PANEL_CB({ body = json.encode(tbl) }) end) end
 local function cmdOf(t) return tostring(t.args[2] or "") end
 local function tasks(needle)
@@ -247,14 +252,14 @@ post({ a = "review-save", v = "u1", text = json.encode({
   seen = { ["unit.txt"] = string.rep("2", 40) },
   notes = { { path = "unit.txt", line = 2, side = "new", text = "say <why>" },
             { path = "app.lua", line = 1, side = "old", text = "keep the old default" } } }) })
-local saved = json.decode(read(MD .. "/u1.review.json") or "null")
-check("the panel's seen marks and notes are saved in Shepherd's own review file",
+local saved = json.decode(read(UNITFILE) or "null")
+check("the panel's seen marks and notes are saved in Shepherd's own review file, the unit's",
   saved and saved.branch == BR and saved.seen and saved.seen["unit.txt"] == string.rep("2", 40) and #saved.notes == 2)
 tick()
 m = (item() or {}).merge or {}
 check("...and ride on the review", m.review and m.review.seen["unit.txt"] == string.rep("2", 40) and #m.review.notes == 2)
 post({ a = "review-save", v = "u1", text = "{not json" })
-check("a garbled message leaves the saved review alone", #(json.decode(read(MD .. "/u1.review.json") or "null") or { notes = {} }).notes == 2)
+check("a garbled message leaves the saved review alone", #(json.decode(read(UNITFILE) or "null") or { notes = {} }).notes == 2)
 post({ a = "review-save", v = "nobody", text = json.encode({ seen = { x = "1234567" } }) })
 check("a review for a session with no request writes nothing", read(MD .. "/nobody.review.json") == nil)
 
@@ -264,18 +269,72 @@ local d = json.decode(read(MD .. "/u1.decision") or "null")
 check("Not yet answers the request it was asked for", d and d.verdict == "hold" and d.nonce == "n-u1")
 check("...its note: the typed note, then each line note as path:line -- note  (" .. tostring(d and d.note) .. ")",
   d and d.note == "Nearly.\napp.lua:1 (removed line) -- keep the old default\nunit.txt:2 -- say <why>")
-saved = json.decode(read(MD .. "/u1.review.json") or "null")
+saved = json.decode(read(UNITFILE) or "null")
 check("...sent, the notes are cleared; the seen marks stay for the next ask",
   saved and #saved.notes == 0 and saved.seen["unit.txt"] == string.rep("2", 40))
+check("...and Shepherd remembers the commit it said Not yet to  (" .. tostring(saved and saved.notyet and saved.notyet.head) .. ")",
+  saved and saved.notyet and saved.notyet.head == SHA_B)
 check("no keystroke anywhere in this", taps == 0)
 
--- ---- kept until the merge (2026-12-07) ----
-local r = json.decode(read(MD .. "/u1.json"))
-r.phase, r.sha, r.approvedAt, r.doneAt = "merged", "cccccccdddd", now, now
-write(MD .. "/u1.json", json.encode(r))
-os.remove(MD .. "/u1.decision")
+-- ---- a /clear keeps the review's memory (2026-12-11) ----
+-- 2026-12-11 (M1, US-208/209): a /clear ends the session, and SessionEnd's cc_remove deleted its
+-- <key>.review.json and <key>.notyet; the unit asked again under a new key and the review had no
+-- seen marks, no unsent line notes and no "since your Not yet".
+post({ a = "review-save", v = "u1", text = json.encode({ seen = { ["unit.txt"] = string.rep("2", 40) },
+  notes = { { path = "unit.txt", line = 1, side = "new", text = "one more thing" } } }) })
+-- the /clear: cc_remove takes every per-key file of the old session (the session-scoped ones)
+for _, f in ipairs({ T .. "/status/u1.json", MD .. "/u1.json", MD .. "/u1.decision", MD .. "/u1.notyet", MD .. "/u1.review.json" }) do
+  os.remove(f)
+end
+tick()
+-- the same process (a /clear keeps it), a new session id, and its next ask on a new commit
+local SHA_C = string.rep("c", 40)
+write(T .. "/status/u2.json", string.format(
+  '{"status":"done","session_id":"u2","name":"u1","cwd":"%s","since":%d,"updated":%d,"editor":"vscode","host_window":"701","session_pid":"901","transcript_path":"%s"}',
+  WT, now - 30, now - 30, T .. "/u1.jsonl"))
+write(MD .. "/u2.json", json.encode({ v = 1, key = "u2", session_id = "u2", pid = "901", nonce = "n-u2",
+  worktree = WT, branch = BR, base = "main", commonDir = REPO .. "/.git", summary = "Unit u1, third ask",
+  tests = "make test: green", ahead = 3, at = now, phase = "requested", head = SHA_C }))
+FACTS = FACTS:gsub(SHA_B, SHA_C)
 tick(); tick()
-check("the unit merged: its review file goes", read(MD .. "/u1.review.json") == nil)
+local m2 = (item("u2") or {}).merge or {}
+check("after a /clear the unit's next review still has my seen marks  (" .. json.encode(m2.review and m2.review.seen or {}) .. ")",
+  m2.review and m2.review.seen and m2.review.seen["unit.txt"] == string.rep("2", 40))
+check("...and the line note I hadn't sent yet", m2.review and m2.review.notes and #m2.review.notes == 1
+  and m2.review.notes[1].text == "one more thing")
+check("...and still leads with what changed since my Not yet  (" .. json.encode(m2.since or {}) .. ")",
+  m2.since and m2.since.from == "bbbbbbb" and m2.since.to == "ccccccc" and not m2.since.same)
+fx._reviewState = {}   -- a Shepherd reload forgets what it read
+tick()
+m2 = (item("u2") or {}).merge or {}
+check("...all read back from disk after a reload", m2.review and m2.review.seen["unit.txt"] == string.rep("2", 40)
+  and #m2.review.notes == 1)
+post({ a = "merge-hold", v = "u2", text = "Again." })
+local d2 = json.decode(read(MD .. "/u2.decision") or "null")
+check("Not yet after the /clear sends the unsent note, and never the ones already sent  (" .. tostring(d2 and d2.note) .. ")",
+  d2 and d2.nonce == "n-u2" and d2.note == "Again.\nunit.txt:1 -- one more thing")
+
+-- ---- kept until the merge (2026-12-07) ----
+local r = json.decode(read(MD .. "/u2.json"))
+r.phase, r.sha, r.approvedAt, r.doneAt = "merged", "cccccccdddd", now, now
+write(MD .. "/u2.json", json.encode(r))
+os.remove(MD .. "/u2.decision")
+tick(); tick()
+check("the unit merged: its review file goes", read(UNITFILE) == nil)
+
+-- ...or until a finished request is dismissed (a blocked one, say)
+write(MD .. "/u2.json", json.encode({ v = 1, key = "u2", session_id = "u2", pid = "901", nonce = "n-u2b",
+  worktree = WT, branch = BR, base = "main", commonDir = REPO .. "/.git", summary = "Unit u1, fourth ask",
+  tests = "make test: green", ahead = 3, at = now, phase = "requested", head = SHA_C }))
+tick()
+post({ a = "review-save", v = "u2", text = json.encode({ seen = { ["unit.txt"] = string.rep("2", 40) } }) })
+check("a new ask's marks are saved again", read(UNITFILE) ~= nil)
+r = json.decode(read(MD .. "/u2.json"))
+r.phase, r.note, r.doneAt = "blocked", "the suite stayed red", now
+write(MD .. "/u2.json", json.encode(r))
+tick()
+post({ a = "merge-dismiss", v = "u2", text = "" })
+check("dismissing the finished request drops the unit's review file", read(UNITFILE) == nil and read(MD .. "/u2.json") == nil)
 
 -- both removers drop it with the session (the per-key merge file rule in CLAUDE.md)
 local src = read(ROOT .. "claude-dashboard.lua")
@@ -285,5 +344,9 @@ check("FX.removeStatus drops <key>.review.json and a torn write of it",
 local lib = read(ROOT .. "cc-lib.sh")
 check("cc_remove drops the same files", lib:find('"$CC_MERGE_DIR/$1.review.json"', 1, true) ~= nil
   and lib:find('"$CC_MERGE_DIR/$1.review.json".tmp.*', 1, true) ~= nil)
+-- 2026-12-11: ...but neither touches the unit's own file -- a session ending is not the unit ending
+local ccr = lib:match("cc_remove%(%) {(.-)\n}") or ""
+check("neither remover touches a unit's review file under cc-merge/units/",
+  not rm:find("units", 1, true) and not ccr:find("units", 1, true))
 
 finish()

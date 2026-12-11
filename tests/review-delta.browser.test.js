@@ -253,6 +253,23 @@ const review = { key: "k1", merge: {
     next.full === "none" && next.btn === "Full diff");
   check("...and the new delta is asked for", next.asked && next.asked.text === "delta");
 
+  // 2026-12-11 (M1, US-208): after a /clear the unit asks under a NEW session, and Shepherd hands its
+  // review the unit's old marks. A file that changed since its mark reads unseen; the rest stay folded.
+  const cleared = await page.evaluate((a) => {
+    const it = JSON.parse(JSON.stringify(findItem("k1")));
+    Object.assign(it, JSON.parse(JSON.stringify(a.r)));
+    it.key = "k2"; it.merge.at = 1796100000; it.merge.since = { from: "bbbbbbb", to: "ccccccc" };
+    it.merge.review = { seen: { "src/app.lua": a.blob, "src/long.lua": "9".repeat(40) }, notes: [] };
+    window.ccUpdate([it]); selectedKey = "k2"; renderDetail();
+    window.ccMergeDiff({ key: "k2", view: "delta", from: "bbbbbbb", to: "ccccccc", diff: a.d });
+    const fs = Array.from(document.querySelectorAll("#dm-delta .rv-file"));
+    return { n: fs.length, app: !!fs[0] && fs[0].classList.contains("rv-seen"),
+             long: !!fs[2] && fs[2].classList.contains("rv-seen") };
+  }, { r: review, blob: BLOB, d: DELTA });
+  check("after a /clear, a file whose mark still matches stays seen  (" + JSON.stringify(cleared) + ")",
+    cleared.n === 3 && cleared.app === true);
+  check("...and a file that changed since its mark reads unseen", cleared.long === false);
+
   await browser.close();
   finish();
 })().catch((e) => { console.log("FAIL - browser run crashed: " + e.message); process.exit(1); });
