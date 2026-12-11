@@ -21719,8 +21719,7 @@ local HTML = [[
       else if(gt.state === "queued"){ gEl.textContent = gName + (gt.command || "") + " is queued behind another run in this repo…"; }
       else if(gt.state === "reading"){ gEl.textContent = gName + "reading " + (gt.command || "") + "…"; }
       // 2026-12-11 (US-230): a capture gate's pass is the unit's own run, recorded by Shepherd's hook
-      else if(gt.state === "passed"){ gEl.textContent = gName + (gt.command || "") + " passed ("
-        + (gt.captured ? "the unit's own run, captured by Shepherd's hook" : "Shepherd ran it") + ")" + gateTestsText(gt.tests); }
+      else if(gt.state === "passed"){ gEl.textContent = gName + (gt.command || "") + " passed (" + (gt.captured ? "the unit's own run, captured by Shepherd's hook" : "Shepherd ran it") + ")" + gateTestsText(gt.tests); }
       // 2026-09-17: a suite that never started says nothing about the code -- say that, plainly,
       // instead of "the tests failed".
       else if(gt.state === "couldntRun"){

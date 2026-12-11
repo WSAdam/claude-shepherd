@@ -84,10 +84,18 @@ assert_eq "...and once the session is idle, the waiter hands it over" "yes 2" "$
 status d1 done
 drop d1 1 dd44 "/compact"
 drop d1 2 ee55 "[shepherd] main moved: rebase before you ask to merge" teo
+# an mv that notes each rename: a message claimed and put back shows up here
+mkdir -p "$TMP/spy"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexec /bin/mv "$@"\n' "$TMP/mv.log" > "$TMP/spy/mv"; chmod +x "$TMP/spy/mv"
+OLDPATH="$PATH"; PATH="$TMP/spy:$PATH"
 waiter d1 d1
+PATH="$OLDPATH"
 assert_eq "a slash command and a turn-end-only message never wake an idle session" "no" "$(ended "$W" 1)"
 assert_eq "...both stay where they are" \
   "$(printf '%010d-%06d-%s.msg %010d-%06d-%s.msg' 1796900000 1 dd44 1796900000 2 ee55)" "$(left d1)"
+# 2026-12-11: the slash command was claimed and put back on every poll, so the parallel suite once
+# found it renamed aside (...dd44.msg.claim.34095). It is skipped before any claim now.
+assert_eq "...and neither is ever taken aside, not even for a moment" "" "$(grep -E 'dd44|ee55' "$TMP/mv.log" 2>/dev/null)"
 rm -f "$CC_STATUS_DIR/d1.json"
 ended "$W" 2 >/dev/null
 
@@ -116,10 +124,20 @@ waiter g1 g1 1
 assert_eq "nothing arrives within its wait: it leaves (exit 0)" "yes 0" "$(ended "$W" 3)"
 assert_eq "...and takes its token with it" "no" "$([ -e "$CC_REWAKE_DIR/g1" ] && echo yes || echo no)"
 status h1 done
-sleep 30 & DEAD=$!
-kill "$DEAD" 2>/dev/null; wait "$DEAD" 2>/dev/null
-waiter h1 h1 20 "$DEAD"
+# 2026-12-11: a killed process's pid can be handed out again at once, so the gone claude is a pid no
+# system hands out (above Linux's 4194304 cap and macOS's 99999)
+waiter h1 h1 20 9999999
 assert_eq "its session's claude process is gone: it leaves" "yes 0" "$(ended "$W" 3)"
+# 2026-12-11: macOS gave the dead claude's pid to another process, and `kill -0` read that one as the
+# session's -- the waiter stayed on. A pid now running a process that started at another time is gone.
+status h2 done
+CC_REWAKE_SESSION_START="Thu Jan  1 00:00:00 1970" waiter h2 h2 20 "$$"
+assert_eq "its claude's pid now runs another process: it leaves" "yes 0" "$(ended "$W" 3)"
+status h3 done
+waiter h3 h3 20 "$$"
+assert_eq "...while the process it started beside is still the same one, it stays" "no" "$(ended "$W" 1.2)"
+rm -f "$CC_STATUS_DIR/h3.json"
+ended "$W" 2 >/dev/null
 
 # ---- switched off ----
 printf '{"mailbox":{"rewake":false}}' > "$CC_CONFIG_FILE"

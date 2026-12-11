@@ -22,7 +22,7 @@
 #
 # stderr IS the model's input on exit 2, so this hook writes nothing else there: it logs to the
 # debug log (cc_debug) only. Switch: mailbox.rewake in ~/.claude/cc-config.json (default true).
-# Test knobs: CC_REWAKE_POLL, CC_REWAKE_MAX_WAIT, CC_REWAKE_SESSION_PID.
+# Test knobs: CC_REWAKE_POLL, CC_REWAKE_MAX_WAIT, CC_REWAKE_SESSION_PID, CC_REWAKE_SESSION_START.
 
 set -u
 
@@ -63,6 +63,15 @@ claude_pid() {
 }
 PID="${CC_REWAKE_SESSION_PID:-$(claude_pid)}"
 case "$PID" in *[!0-9]*) PID="" ;; esac
+# Its start time is its identity (2026-12-11): macOS hands a freed pid to the next process almost at
+# once, so `kill -0` alone can't tell a claude that is gone from whatever took its pid -- the
+# parallel suite's "it leaves" check caught a waiter staying on for a reused pid.
+pid_start() { local s; s="$(ps -o lstart= -p "$1" 2>/dev/null)"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+PID_START=""
+[ -z "$PID" ] || PID_START="${CC_REWAKE_SESSION_START:-$(pid_start "$PID")}"
+claude_alive() { # its pid still runs the process it ran when we started (kill -0 when ps can't say)
+  if [ -n "$PID_START" ]; then [ "$(pid_start "$PID")" = "$PID_START" ]; else kill -0 "$PID" 2>/dev/null; fi
+}
 
 # Our token: the newest waiter for this session wins; an older one sees another token and leaves.
 mkdir -p "$CC_REWAKE_DIR" 2>/dev/null || exit 0
@@ -84,6 +93,8 @@ take_all() {
     [ -f "$f" ] || continue
     [ "$(jq -r '.turnEndOnly == true' "$f" 2>/dev/null)" = "true" ] && continue
     text="$(jq -r '.text // empty' "$f" 2>/dev/null)"
+    # never handed over: skipped before any claim, so it isn't taken and put back every poll
+    { [ -z "$text" ] || _cc_mailbox_slash "$text"; } && continue
     [ -z "$out" ] || [ $(( ${#out} + ${#text} + 2 )) -le "$CC_MAILBOX_PART_MAX" ] || break
     text="$(_cc_mailbox_take "$f" rewake "$KEY" 2>/dev/null)" || continue
     [ -z "$out" ] || out="$out"$'\n\n'
@@ -102,7 +113,7 @@ while :; do
   [ -f "$STATUS_FILE" ] || { cc_debug "rewake: $KEY ended -- leaving"; leave 0; }
   [ $(( $(cc_now) - START )) -lt "$MAX_WAIT" ] || { cc_debug "rewake: $KEY waited ${MAX_WAIT}s -- leaving"; leave 0; }
   # the claude process, every few polls (a process spawn); a mailbox look is builtins only
-  if [ -n "$PID" ] && [ $(( i % 5 )) -eq 0 ] && ! kill -0 "$PID" 2>/dev/null; then
+  if [ -n "$PID" ] && [ $(( i % 5 )) -eq 0 ] && ! claude_alive; then
     cc_debug "rewake: $KEY's claude ($PID) is gone -- leaving"; leave 0
   fi
   if [ -d "$INBOX" ] && compgen -G "$INBOX/*.msg" >/dev/null 2>&1; then
