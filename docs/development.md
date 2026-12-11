@@ -110,6 +110,13 @@ The suite is not safe to run twice in one checkout (the installer suite shells o
 `make` there), so `tests/run.sh` refuses a second concurrent run and says so. Runs in different
 worktrees don't share state.
 
+**Several suites at a time** (2026-12-11). The suites are a list of `S "<header>" '<command>'` lines,
+which `tests/run.sh` runs six at a time (`CC_TEST_JOBS=1 make test` runs them one at a time, as
+before). Each suite's output prints whole, in the list's order, with how long it took, and the run
+ends with the five slowest. A full run takes under two minutes instead of five to eight. A suite
+that can't share the machine goes on an `S1` line and runs alone, after the rest; none needs that
+today, since every suite works in its own temp dirs.
+
 Spawning is dry-run by default: the `ORCH_DRY_RUN` code constant (true) logs the launch command
 without running it, and only `spawn.live` turns real launching on.
 

@@ -24,7 +24,8 @@ assert_eq "cc-core names the suite's refusal token" "CC_TEST_SUITE_LOCKED" "$LOC
 # a temp tests/ dir so a check can never start the real suite.
 STUB="$TMP/tests"
 mkdir -p "$STUB"
-awk '/^echo "== / { exit } { print }' "$ROOT/tests/run.sh" > "$STUB/run.sh"
+# 2026-12-11 (US-229): the suites are a list the runner runs several at a time, after the marker line
+awk '/^# ---- cc-run-suites ----$/ { exit } { print }' "$ROOT/tests/run.sh" > "$STUB/run.sh"
 cp "$ROOT/tests/hermetic-env.sh" "$STUB/hermetic-env.sh"
 printf 'echo REACHED-THE-SUITES\n' >> "$STUB/run.sh"
 

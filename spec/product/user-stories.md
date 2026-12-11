@@ -93,6 +93,9 @@ order with their words unchanged, and US-208 to US-227 add what shipped between 
 - US-209: As a **reviewer**, I want to click lines in the merge review's diff to write notes that go back to the unit as one prompt with my Not yet, so that my feedback points at the exact code.
 - US-210: As a **reviewer**, I want the merge checker to report, for each story check a branch ticks, whether the diff delivers it and has a test, and a green gate to say how many tests it saw, so that a green run with zero tests or an untested check shows before I merge.
 - US-211: As a **fleet operator**, I want a batch unit's tab to open in its repo's VS Code window without that window coming to the front (on an older tab bridge, only once I've paused typing, with my own window given back), so that approving a batch never pulls a window up while I'm typing elsewhere.
+- US-228: As a **developer**, I want a full test run that already passed on this exact code (the same commit, nothing uncommitted) to count wherever that same code is tested again (on main after a fast-forward, Shepherd's post-merge gate, a deploy, the installer), so that a unit pays for its suite once instead of six times.
+- US-229: As a **developer**, I want Shepherd's own test suite to run its independent files several at a time, with the few that touch real state kept one at a time, and to print each file's time, so that a full run takes a couple of minutes instead of five to eight.
+- US-230: As a **fleet operator**, I want a repo whose gate Shepherd doesn't run itself to count the unit's own run of its test command, captured by Shepherd's hook for that exact commit, as the gate's pass, so that a batch unit there merges on my grant without my click and without a second run.
 
 ## Stop guards
 
