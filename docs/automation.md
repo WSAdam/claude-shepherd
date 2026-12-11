@@ -203,18 +203,27 @@ built on it.
 - **At the next start.** A resumed or compacted session is shown every message still waiting,
   oldest first, as `[Shepherd: mailbox]` in its context, up to 2,000 characters. A message that
   doesn't fit waits, whole, for the turn end.
-- **An idle session.** A session sitting at its prompt gets the message typed, as one line, where
-  typing is allowed: a kitty window, or a VS Code window with just this one Claude tab, once the
-  session is ready ([when automation types](#when-automation-types)). In a VS Code window shared
-  with other Claude tabs nothing is typed: the card says **1 message waiting** until the session's
-  next turn end or start takes it. A paste that doesn't land puts the message back.
+- **An idle session is woken with it, nothing typed** (2026-12-11). When a turn ends or a session
+  starts, `cc-rewake.sh` waits in the background (an `async` + `asyncRewake` hook on Stop and
+  SessionStart) for as long as the session sits idle, up to a day. When a message arrives it takes
+  every typeable one, oldest first, and wakes the session with them: Claude Code shows them to the
+  model and starts a turn. It works in a VS Code window shared with other Claude tabs, and only that
+  session wakes. One waiter per session (`~/.claude/cc-rewake/<session>`); it leaves when the
+  session ends, its claude process goes, or a newer waiter starts. `"mailbox": { "rewake": false }`
+  in `~/.claude/cc-config.json` turns it off.
+- **When no waiter takes it.** With no live waiter, or a message still there 20 seconds after it
+  was left, the old route holds: a session sitting at its prompt gets the message typed, as one
+  line, where typing is allowed (a kitty window, or a VS Code window with just this one Claude tab,
+  once the session is ready, [when automation types](#when-automation-types)). In a VS Code window
+  shared with other Claude tabs nothing is typed: the card says **1 message waiting** until the
+  session's next turn end or start takes it. A paste that doesn't land puts the message back.
 - **Turn-end only.** A message sent with `meta.turnEndOnly` (the
   [main moved](merging-and-batches.md#main-moved-sibling-worktrees-hear-about-a-merge) note) is
   never typed, even where typing is allowed: it waits for the next turn end or start, and the
   card says **1 message waiting** until then. An ordinary message to the same session is still
   typed.
-- **Delivered once.** Whoever hands a message over first (the Stop hook, the SessionStart hook or
-  the typed nudge) claims it by renaming its file. A file whose body doesn't carry the nonce in its
+- **Delivered once.** Whoever hands a message over first (the Stop hook, the SessionStart hook, the
+  waiter or the typed nudge) claims it by renaming its file. A file whose body doesn't carry the nonce in its
   name is left alone.
 - **Cleanup and Diagnostics.** A session's inbox goes when the session ends, or when its card is
   forgotten or pruned. 🩺 Diagnostics counts the messages waiting, per session. The ledger records

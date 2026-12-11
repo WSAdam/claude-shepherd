@@ -4355,6 +4355,13 @@ function FX.removeStatus(key)
     for _, fn in ipairs(FX.readDir(FX.GUARD_DIR)) do
       if fn:sub(1, #gp) == gp then os.remove(FX.GUARD_DIR .. "/" .. fn) end
     end
+    -- the mailbox waiter's token (2026-12-11, cc-rewake.sh; cc_remove too): gone, its waiter leaves --
+    -- and a torn write of it
+    os.remove(FX.REWAKE_DIR .. "/" .. key)
+    local wtmp = key .. ".tmp."
+    for _, fn in ipairs(FX.readDir(FX.REWAKE_DIR)) do
+      if fn:sub(1, #wtmp) == wtmp then os.remove(FX.REWAKE_DIR .. "/" .. fn) end
+    end
     -- cross-repo tickets (2026-09-29): the tickets this session had on its plate go back (never
     -- offered to it again); the ones it filed stay for its next start. Then every stale file.
     -- (cc_remove too: cc_ticket_release + cc_ticket_prune.)
@@ -9558,6 +9565,10 @@ end
 -- mid-turn is left to its turn end. A remote session is never reached: its hooks read another
 -- machine's inbox.
 FX.INBOX_DIR = os.getenv("CC_INBOX_DIR") or ((os.getenv("HOME") or "") .. "/.claude/cc-inbox")
+-- 2026-12-11 (M1, US-087): cc-rewake.sh's token per session -- a waiter that wakes an idle session
+-- with its mail, no typing. While one is live, Shepherd types nothing (core.mailboxRoute "rewake").
+-- Default MUST match cc-lib.sh's CC_REWAKE_DIR.
+FX.REWAKE_DIR = os.getenv("CC_REWAKE_DIR") or ((os.getenv("HOME") or "") .. "/.claude/cc-rewake")
 -- The Stop guards (mining round 2, 2026-10-02): cc-status.sh's Stop hook sends a turn that ended the
 -- wrong way back once (cc_stop_guard, cc-lib.sh), and marks it in <key>.<guard> here. The panel only
 -- reaps them with the session (FX.removeStatus). Default MUST match cc-lib.sh's CC_GUARD_DIR.
@@ -9609,14 +9620,16 @@ end
 -- that has an inbox; no process spawned. 2026-10-03 (E2): also { [key] = how many may be typed } --
 -- a turn-end-only message (the main-moved notice) may not. Its body is read once per message name
 -- (names are unique: they carry the nonce) and remembered in FX._mailbox.turnEndOnly.
+-- 2026-12-11: also { [key] = the oldest typeable message's time }, from its name (core.mailboxRewakeLive).
 function FX.mailboxPending()
-  local out, typeable, known = {}, {}, {}
+  local out, typeable, known, oldest = {}, {}, {}, {}
   local cache = FX._mailbox.turnEndOnly or {}
   for _, key in ipairs(FX.readDir(FX.INBOX_DIR)) do
     if core.mailboxKeyOk(key) then
       local n, t = 0, 0
       for _, fn in ipairs(FX.readDir(FX.INBOX_DIR .. "/" .. key)) do
-        if core.parseMailboxName(fn) then
+        local at = core.parseMailboxName(fn)
+        if at then
           n = n + 1
           local id = key .. "/" .. fn
           local teo = cache[id]
@@ -9625,14 +9638,17 @@ function FX.mailboxPending()
             teo = (msg ~= nil and msg.turnEndOnly == true)
           end
           known[id] = teo
-          if not teo then t = t + 1 end
+          if not teo then
+            t = t + 1
+            if not oldest[key] or at < oldest[key] then oldest[key] = at end
+          end
         end
       end
       if n > 0 then out[key], typeable[key] = n, t end
     end
   end
   FX._mailbox.turnEndOnly = known   -- only the names still there: a handed-over message is forgotten
-  return out, typeable
+  return out, typeable, oldest
 end
 -- Claim the oldest message waiting for `key` the way the hooks do (cc_mailbox_claim): renamed
 -- aside, then read; one whose body's nonce isn't its name's, or a slash command, goes back as it
@@ -9689,13 +9705,19 @@ end
 -- because nothing may be typed into their window (it.mailboxWaiting), and a typed nudge for each
 -- idle session that can take one.
 function FX.stepMailbox(list)
-  local pending, typeable = FX.mailboxPending()
+  local pending, typeable, oldest = FX.mailboxPending()
   FX._mailbox.pending = pending
   local now = FX.now()
   for _, it in ipairs(list or {}) do
     local n = (not it.remote) and pending[it.key] or 0
+    -- 2026-12-11 (M1, US-087): a live cc-rewake.sh waiter wakes the idle session with the message --
+    -- nothing typed while it does (core.mailboxRewakeLive); its token is read only when mail waits
+    local rewake = false
+    if n > 0 and oldest[it.key] and core.mailboxKeyOk(it.key) then
+      rewake = core.mailboxRewakeLive(FX.readFile(FX.REWAKE_DIR .. "/" .. it.key), oldest[it.key], now)
+    end
     -- 2026-10-03 (E2): an idle session whose messages are all turn-end-only gets nothing typed
-    local route = core.mailboxRoute(it, n, typeable[it.key] or 0)
+    local route = core.mailboxRoute(it, n, typeable[it.key] or 0, rewake)
     it.mailboxWaiting = (route == "waiting") and n or nil
     local since = FX._mailbox.inflight[it.key]
     if route == "type" and not (since and now - since < FX.MAILBOX_INFLIGHT_SECONDS) then

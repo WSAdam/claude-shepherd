@@ -95,6 +95,7 @@ install's [defaults](../defaults/cc-config.json) differ.
 | `automation.dryRun` | `false` | | [Dry run](automation.md#dry-run-and-the-automation-trace) |
 | `<feature>.dryRun` (`autoContinue`, `respawn`, `summary`, `tabless`, `mailbox`, `remoteControl`) | `false` | | [Dry run](automation.md#dry-run-and-the-automation-trace) |
 | `autoContinue.backoff.startSeconds` / `maxSeconds` | `120` / `1800` (`startSeconds: 0` turns it off) | | [Auto-continue](automation.md#auto-respawn-and-auto-continue) |
+| `mailbox.rewake` | `true`: an idle session is woken with its mailbox message in the background, nothing typed | | [Session mailbox](automation.md#session-mailbox) |
 | `compact.enabled` | `false` | `true` | [Auto-compact with notes](automation.md#auto-compact-with-notes) |
 | `compact.atPct` / `notesLeadPct` | `85` / `5` | | [Auto-compact with notes](automation.md#auto-compact-with-notes) |
 | `plan.stalledDays` | `7`: a story in progress whose checks haven't moved in this many days reads as stalled | | [The project plan](project-plan.md#cc-pmsh) |
@@ -175,6 +176,7 @@ Everything lives under `~/.claude/`:
 | `cc-guard/` | The Stop guards' once-markers: a turn [sent back for asking in prose](approvals-and-policies.md#questions-asked-in-prose-come-back) is marked here, so it is sent back once, and so is the commit a [finished unit was reminded](approvals-and-policies.md#finished-units-get-a-merge-reminder) about, or [sent back for its diff](approvals-and-policies.md#done-is-checked-against-the-diff) or [its open TODO lines](approvals-and-policies.md#open-todo-lines-come-back); also each session's record of the TODO.md lines it added (`<key>.todo-added`, `<key>.todo-pre.*`), removed with the session |
 | `cc-hold/` | Left by the hands-off hold and ❄ Freeze, removed 2026-11-19: nothing reads it; `--purge` deletes it |
 | `cc-inbox/` | The [session mailbox](automation.md#session-mailbox): messages waiting for each session |
+| `cc-rewake/` | Each idle session's mailbox waiter, one token per session (`cc-rewake.sh`) |
 | `cc-send/`, `cc-send.sh` | Left by cc-send, removed 2026-11-19: nothing reads them; `--purge` deletes them |
 | `cc-tickets/` | [Cross-repo tickets](automation.md#cross-repo-tickets), one file each |
 | `cc-queue/` | Leftover of the task queue and task packets (removed 2026-11-19): each project's queue and `<queue>.packets.json`. Nothing reads it; `uninstall.sh --purge` deletes it |

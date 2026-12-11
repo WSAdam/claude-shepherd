@@ -1,7 +1,8 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "bash \"$HOME/.claude/cc-status.sh\" sessionstart" } ] }
+      { "hooks": [ { "type": "command", "command": "bash \"$HOME/.claude/cc-status.sh\" sessionstart" },
+        { "type": "command", "command": "bash \"$HOME/.claude/cc-rewake.sh\"", "async": true, "asyncRewake": true, "timeout": 86460 } ] }
     ],
     "UserPromptSubmit": [
       { "hooks": [ { "type": "command", "command": "bash \"$HOME/.claude/cc-status.sh\" userpromptsubmit" } ] }
@@ -40,7 +41,8 @@
     "Stop": [
       { "hooks": [
         { "type": "command", "command": "bash \"$HOME/.claude/cc-status.sh\" stop" },
-        { "type": "command", "command": "bash \"$HOME/.claude/cc-popup.sh\" \"${CLAUDE_PROJECT_DIR:-$PWD}\" complete" }
+        { "type": "command", "command": "bash \"$HOME/.claude/cc-popup.sh\" \"${CLAUDE_PROJECT_DIR:-$PWD}\" complete" },
+        { "type": "command", "command": "bash \"$HOME/.claude/cc-rewake.sh\"", "async": true, "asyncRewake": true, "timeout": 86460 }
       ] }
     ],
     "StopFailure": [

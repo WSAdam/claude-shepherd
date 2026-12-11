@@ -397,6 +397,9 @@ echo ""
 echo "== bash: the session mailbox -- a message handed over at the turn end or the next start, once (cc-status.sh) =="
 bash "$DIR/mailbox.test.sh" || fail=1
 echo ""
+echo "== bash: an idle session's mail wakes it in the background, no typing (cc-rewake.sh) =="
+bash "$DIR/rewake.test.sh" || fail=1
+echo ""
 echo "== bash: Stop guards -- a turn that ends asking Adam in prose is sent back once, to ask with AskUserQuestion (cc-status.sh) =="
 bash "$DIR/stop-guards.test.sh" || fail=1
 echo ""

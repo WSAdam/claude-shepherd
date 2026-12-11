@@ -21,6 +21,7 @@ cc-ask.sh             claude hook
 cc-native.sh          claude hook
 cc-commits.sh         claude
 cc-worktree-guard.sh  claude hook
+cc-rewake.sh          claude hook
 cc-scrub.js           claude
 cc-core.lua           claude hs
 claude-dashboard.lua  hs

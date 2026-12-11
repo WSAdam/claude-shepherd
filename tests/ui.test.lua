@@ -4861,7 +4861,8 @@ do
   local dryAt, fnAt = act:find("core.automationDryRun(loadConfig(), kind)", 1, true), act:find("pcall(fn)", 1, true)
   check("kept: FX.automationAct asks the dry run before the effect", dryAt ~= nil and fnAt ~= nil and dryAt < fnAt)
   local sm = src:match("\nfunction FX%.stepMailbox%(list%)(.-)\nend\n") or ""
-  check("kept: FX.stepMailbox routes each waiting message", sm:find("core.mailboxRoute(it, n, typeable[it.key] or 0)", 1, true) ~= nil
+  -- 2026-12-11 requirement change: the route also hears whether the session's mailbox waiter is live
+  check("kept: FX.stepMailbox routes each waiting message", sm:find("core.mailboxRoute(it, n, typeable[it.key] or 0, rewake)", 1, true) ~= nil
         and sm:find("FX.mailboxNudge(it)", 1, true) ~= nil)
   local nudge = src:match("\nfunction FX%.mailboxNudge%(it%)(.-)\nend\n") or ""
   check("kept: a mailbox nudge claims its message and types it", nudge:find("FX.mailboxClaim(key)", 1, true) ~= nil

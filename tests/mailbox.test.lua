@@ -352,6 +352,42 @@ for _, f in ipairs(ls(INBOX .. "/solo1")) do os.remove(INBOX .. "/solo1/" .. f) 
 quietly(beats)
 check("a message the turn end already took is not typed again", #pastes == 0)
 
+-- ---- a live waiter hands the message over: Shepherd types nothing (2026-12-11) ----
+-- 2026-12-11 (M1, US-087): an idle session in a shared VS Code window got nothing typed and its
+-- message waited for whatever turn came next. cc-rewake.sh, a background hook, now wakes it with the
+-- message. While its waiter is live Shepherd types nothing, anywhere, and the card doesn't read
+-- "waiting" -- unless the message sits past the grace (the waiter didn't take it): the old route holds.
+pastes = {}
+for _, f in ipairs(ls(INBOX .. "/solo1")) do os.remove(INBOX .. "/solo1/" .. f) end
+os.execute('mkdir -p "' .. fx.REWAKE_DIR .. '"')
+local function token(key, untilAt)
+  local f = io.open(fx.REWAKE_DIR .. "/" .. key, "w"); f:write("4242-1-7 " .. untilAt .. " 4242\n"); f:close()
+end
+token("solo1", os.time() + 600); token("tabA", os.time() + 600)
+quietly(function() fx.mailboxSend("solo1", "Woken, not typed.") end)
+quietly(function() fx.stepMailbox(list) end)
+quietly(beats)
+local typedSolo = false
+for _, p in ipairs(pastes) do if p.key == "solo1" then typedSolo = true end end
+check("an idle session whose waiter is live gets nothing typed, even in a window of its own", not typedSolo)
+check("...its message stays for the waiter to take", #ls(INBOX .. "/solo1") == 1)
+check("a shared-window session whose waiter is live doesn't read 'waiting' while it hands over",
+      byK.tabA.mailboxWaiting == nil)
+-- the waiter never took it: past the grace, the old route holds again
+local realNow = fx.now
+fx.now = function() return realNow() + core.MAILBOX_REWAKE_GRACE + 5 end
+quietly(function() fx.stepMailbox(list) end)
+quietly(beats)
+fx.now = realNow
+typedSolo = false
+for _, p in ipairs(pastes) do if p.key == "solo1" and p.text == "[shepherd] Woken, not typed." then typedSolo = true end end
+check("a message still there past the grace is typed where Shepherd may type, as before", typedSolo)
+check("...and the shared-window card says it's waiting again", byK.tabA.mailboxWaiting == 1)
+-- a token that has run out is no waiter
+token("tabA", os.time() - 1)
+quietly(function() fx.stepMailbox(list) end)
+check("a waiter whose token ran out doesn't count: the card says waiting", byK.tabA.mailboxWaiting == 1)
+
 -- FX.removeStatus reaps the inbox with the session's other files
 quietly(function() fx.removeStatus("tabA") end)
 check("FX.removeStatus removes the session's inbox", not os.execute('[ -e "' .. INBOX .. '/tabA" ]'))

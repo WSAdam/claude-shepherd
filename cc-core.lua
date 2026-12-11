@@ -12777,7 +12777,8 @@ end
 -- lines, which install.sh wires and uninstall.sh removes (tests/core.test.lua checks).
 -- (2026-11-19: cc-resume.sh went with resume at the limit reset; install.sh strips its old wiring.)
 -- 2026-11-19: cc-native.sh (Claude Code's own prompts and plans answered on the card) joined.
-M.OUR_HOOK_SCRIPTS = { "cc-status.sh", "cc-approve.sh", "cc-popup.sh", "cc-ask.sh", "cc-worktree-guard.sh", "cc-native.sh" }
+M.OUR_HOOK_SCRIPTS = { "cc-status.sh", "cc-approve.sh", "cc-popup.sh", "cc-ask.sh", "cc-worktree-guard.sh", "cc-native.sh",
+                       "cc-rewake.sh" }   -- 2026-12-11: the mailbox waiter (Stop, SessionStart)
 function M.mergeHooks(existing, template)
   existing = type(existing) == "table" and existing or {}
   local out = {}
@@ -12882,6 +12883,9 @@ M.HOOK_WIRING = {
   { event = "StopFailure", script = "cc-status.sh" },
   { event = "PreCompact", script = "cc-status.sh" },
   { event = "SessionEnd", script = "cc-status.sh" },
+  -- 2026-12-11 (M1, US-087): the mailbox waiter, in the background while a session is idle
+  { event = "Stop", script = "cc-rewake.sh" },
+  { event = "SessionStart", script = "cc-rewake.sh" },
 }
 
 -- How much of M.HOOK_WIRING a settings.json (decoded) carries: { wired, total, missing = {
@@ -14236,12 +14240,29 @@ end
 -- 2026-10-03 (E2): `typeable` (optional) is how many of the n may be typed; a turn-end-only message
 -- (the main-moved notice) may not, so an idle session holding only those is "waiting" too.
 -- (2026-11-19: the `held` argument went with the hands-off hold.)
-function M.mailboxRoute(it, n, typeable)
+-- 2026-12-11 (M1, US-087): `rewake` = the session's cc-rewake.sh waiter is live (M.mailboxRewakeLive):
+-- it wakes the idle session with the message, so nothing is typed -- in a window of its own too --
+-- and a shared window's card doesn't read "waiting" while it hands over.
+function M.mailboxRoute(it, n, typeable, rewake)
   if type(it) ~= "table" or (tonumber(n) or 0) <= 0 or it.remote then return nil end
   if it.status == "working" or it.status == "approval" or it.gate == "waiting" then return "turn-end" end
   if typeable ~= nil and (tonumber(typeable) or 0) <= 0 then return "waiting" end
+  if rewake == true then return "rewake" end
   if M.keystrokeBlocked(it) then return "waiting" end
   return "type"
+end
+
+-- Is the session's waiter live, for its oldest typeable message? `token` is cc-rewake/<key> as read
+-- ("<token> <until> <pid>"), `oldestAt` that message's time. Live while the token runs past now and
+-- the message is younger than MAILBOX_REWAKE_GRACE: a waiter polls every 2s, so a message older than
+-- that was not taken, and the old route (typed, or waiting on the card) holds again.
+M.MAILBOX_REWAKE_GRACE = 20
+function M.mailboxRewakeLive(token, oldestAt, now)
+  if type(token) ~= "string" then return false end
+  local untilAt = tonumber(token:match("^%S+%s+(%d+)"))
+  now, oldestAt = tonumber(now) or 0, tonumber(oldestAt)
+  if not untilAt or untilAt <= now or not oldestAt then return false end
+  return now - oldestAt < M.MAILBOX_REWAKE_GRACE
 end
 
 -- ---- The decisions inbox (2026-09-29) was removed 2026-11-19 (Adam: "inbox feature can get clipped"):

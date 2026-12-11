@@ -2208,10 +2208,11 @@ do
   -- 2026-09-29 requirement change: cc-resume.sh (resume at the usage limit's reset) joined it.
   -- 2026-11-19 requirement change: cc-resume.sh left it (resume at the limit reset was removed).
   -- 2026-11-19 requirement change: cc-native.sh (Claude Code's own prompts answered on the card) joined it.
-  local wantScripts = { "cc-approve.sh", "cc-ask.sh", "cc-native.sh", "cc-popup.sh", "cc-status.sh", "cc-worktree-guard.sh" }  -- sorted
+  -- 2026-12-11 requirement change: cc-rewake.sh (an idle session's mail, without typing) joined it.
+  local wantScripts = { "cc-approve.sh", "cc-ask.sh", "cc-native.sh", "cc-popup.sh", "cc-rewake.sh", "cc-status.sh", "cc-worktree-guard.sh" }  -- sorted
   local scriptsOk = (#got == #wantScripts)
   for i = 1, #wantScripts do if got[i] ~= wantScripts[i] then scriptsOk = false end end
-  check("mergeHooks: OUR_HOOK_SCRIPTS == {cc-approve, cc-ask, cc-native, cc-popup, cc-status, cc-worktree-guard}.sh exactly", scriptsOk)
+  check("mergeHooks: OUR_HOOK_SCRIPTS == {cc-approve, cc-ask, cc-native, cc-popup, cc-rewake, cc-status, cc-worktree-guard}.sh exactly", scriptsOk)
 
   -- 2026-09-28: SHIPPED is the one list of shipped files; its `hook` lines are what install.sh
   -- wires and uninstall.sh removes. OUR_HOOK_SCRIPTS (the panel's hook inventory and Diagnostics)
@@ -16271,6 +16272,30 @@ do
   check("no Not yet recorded: nothing to lead with", core.reviewNotYet(core.sanitizeReviewState({ seen = {} }), req) == nil)
   check("a state for another branch is not this unit's", core.parseReviewState(core.encodeReviewState(st, req),
         { worktree = WT, commonDir = REPO, branch = "feat/other" }).notyet == nil)
+end
+
+-- ---- An idle session's mail goes by its waiter, not by typing (2026-12-11) ----
+do
+  -- 2026-12-11 (M1, US-087): an idle session in a VS Code window shared with other sessions got
+  -- nothing typed, and its message waited for whatever turn came next. cc-rewake.sh now wakes it with
+  -- the message; while its waiter is live Shepherd types nothing, anywhere.
+  local NOW = 1796900000
+  local idle = { key = "m1", status = "done", editor = "vscode" }
+  local shared = { key = "m2", status = "done", editor = "vscode", sharedWindow = 2 }
+  eq("a live waiter takes an idle session's message: nothing is typed", core.mailboxRoute(idle, 1, 1, true), "rewake")
+  eq("...in a shared window too, where nothing could be typed anyway", core.mailboxRoute(shared, 1, 1, true), "rewake")
+  eq("...but mid-turn the turn end still hands it over", core.mailboxRoute({ key = "m3", status = "working" }, 1, 1, true), "turn-end")
+  eq("...and a turn-end-only message still waits for one", core.mailboxRoute(idle, 1, 0, true), "waiting")
+  eq("no live waiter: typed where Shepherd may type, as before", core.mailboxRoute(idle, 1, 1, false), "type")
+  eq("...and waiting in a shared window, as before", core.mailboxRoute(shared, 1, 1, nil), "waiting")
+  local tok = "1234-1796899990-77 " .. (NOW + 600) .. " 4321\n"
+  check("a waiter whose token runs past now, with a fresh message: live",
+        core.mailboxRewakeLive(tok, NOW - 3, NOW) == true)
+  check("...not once the message has sat past the grace (the waiter didn't take it)",
+        core.mailboxRewakeLive(tok, NOW - core.MAILBOX_REWAKE_GRACE - 1, NOW) == false)
+  check("...not when its token has run out", core.mailboxRewakeLive("1234-1-77 " .. (NOW - 1) .. " 4321", NOW - 3, NOW) == false)
+  check("...not with no token, or a garbled one", core.mailboxRewakeLive(nil, NOW, NOW) == false
+        and core.mailboxRewakeLive("garbage", NOW, NOW) == false)
 end
 
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))

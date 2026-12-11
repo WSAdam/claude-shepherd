@@ -362,6 +362,9 @@ CC_NATIVE_DIR="${CC_NATIVE_DIR:-${HOME}/.claude/cc-native}"
 # The session mailbox (build program unit 11a, 2026-09-29): a folder per session of the messages
 # Shepherd left it (FX.mailboxSend). Default MUST match the dashboard's FX.INBOX_DIR.
 CC_INBOX_DIR="${CC_INBOX_DIR:-${HOME}/.claude/cc-inbox}"
+# The mailbox waiters (2026-12-11, M1 US-087): cc-rewake.sh's token per session, <key> -- the newest
+# waiter's, which wakes an idle session with its mail. Default MUST match the dashboard's FX.REWAKE_DIR.
+CC_REWAKE_DIR="${CC_REWAKE_DIR:-${HOME}/.claude/cc-rewake}"
 # Lessons for the coach (mining round 2 unit B4, 2026-10-03): cc-lesson.sh's one-line lessons,
 # <epoch>-<pid>.json, which Shepherd moves into the repo's coach log. Default MUST match the
 # dashboard's FX.LESSON_DIR.
@@ -691,7 +694,10 @@ cc_lease_prune() {
 # cc-merge/<key>.notyet (2026-10-03): the commit Adam answered Not yet for (cc-merge.sh), which the
 # unfinished-unit reminder doesn't push back at him.
 # cc-merge/<key>.review.json (2026-12-07): Adam's seen marks and line notes on the merge review,
-# Shepherd's own file, kept across Not yets until the merge.
+# Shepherd's own file, kept across Not yets until the merge. (2026-12-11: they moved to the unit's
+# cc-merge/units/<slug>.review.json, which neither remover touches; this name is an old one's.)
+# cc-rewake/<key> (2026-12-11): the session's mailbox waiter's token (cc-rewake.sh); gone, its
+# waiter leaves.
 # cc-cross/ (2026-10-14) is keyed by crossing, and kept on purpose: cc_cross_prune drops only stale
 # parts and old decided records (a pending crossing outlives /clear and SessionEnd).
 # KEEP THE FILE SET IN SYNC with FX.removeStatus in claude-dashboard.lua.
@@ -707,7 +713,8 @@ cc_remove() {
     "$CC_MERGE_DIR/$1.review.json" "$CC_MERGE_DIR/$1.review.json".tmp.* \
     "$CC_ASK_DIR/$1.answer" "$CC_ASK_DIR/$1.answer".claim.* \
     "$CC_ASK_DIR/$1.answer".tmp.* \
-    "$CC_NOTES_DIR/$1.due-at" "$CC_NOTES_DIR/$1.due-at".tmp.* "$CC_NOTES_DIR/$1.notes-asked" 2>/dev/null || true
+    "$CC_NOTES_DIR/$1.due-at" "$CC_NOTES_DIR/$1.due-at".tmp.* "$CC_NOTES_DIR/$1.notes-asked" \
+    "$CC_REWAKE_DIR/$1" "$CC_REWAKE_DIR/$1".tmp.* 2>/dev/null || true
   # The mailbox is a folder (cc-inbox/<key>/): its messages, claims and temps, then the folder.
   # A key that could name anything outside it (nothing, . or ..) never gets that far.
   local inbox="$CC_INBOX_DIR/$1"

@@ -33,6 +33,8 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
   batch-driving channels ([Merging and batches](merging-and-batches.md)).
 - [cc-worktree-guard.sh](../cc-worktree-guard.sh) denies an `EnterWorktree` into a worktree another
   live session is using.
+- [cc-rewake.sh](../cc-rewake.sh) waits in the background while a session is idle and wakes it with
+  its [mailbox](automation.md#session-mailbox) message, nothing typed.
 - [cc-ticket.sh](../cc-ticket.sh), [cc-lesson.sh](../cc-lesson.sh) and [cc-run.sh](../cc-run.sh) are
   the commands a session runs itself: file a ticket for
   another repo, file a lesson for the
