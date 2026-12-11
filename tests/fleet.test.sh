@@ -27,6 +27,18 @@ fleet() { # <session> <out-name> args... -> $TMP/<out>.out and $TMP/<out>.rc
   (cd "$REPO" && CLAUDE_CODE_SESSION_ID="$s" CLAUDE_PID=4242 bash "$F" "$@" > "$TMP/$o.out" 2>&1; echo $? > "$TMP/$o.rc")
 }
 newest_batch() { ls -t "$FD"/b*.json 2>/dev/null | grep -v -E '\.(state|tab-)' | head -n 1; }
+# wait_batch <title> [seconds]: BP = the proposal with that title, once it exists -- waited for by
+# the clock, up to the propose's own --wait-max (2026-12-11: a fixed 60 polls of 0.1s ran out on a
+# loaded machine, and the test answered the previous batch instead)
+wait_batch() {
+  local cap="${2:-30}" t0; t0="$(date +%s)"
+  while :; do
+    BP="$(newest_batch)"
+    [ -n "$BP" ] && [ "$(jq -r .title "$BP" 2>/dev/null)" = "$1" ] && return 0
+    [ $(( $(date +%s) - t0 )) -lt "$cap" ] || return 1
+    sleep 0.1
+  done
+}
 decide() { # <batch file> <verdict> <grantMerge> [note] [nonce]
   local id n; id="$(jq -r .id "$1")"; n="${5:-$(jq -r .nonce "$1")}"
   jq -n --arg n "$n" --arg v "$2" --argjson g "$3" --arg note "${4:-}" '{nonce:$n, verdict:$v, grantMerge:$g, note:$note}' > "$FD/$id.decision.tmp"
@@ -64,7 +76,7 @@ assert_eq "no refusal left a proposal behind" "none" "$got"
 # ---- propose, a stranger's answer, then approve with merge permission ----
 alive
 fleet drv p1 propose --file "$TMP/batch.json" & bg=$!
-for i in $(seq 1 60); do B="$(newest_batch)"; [ -n "$B" ] && break; sleep 0.1; done
+wait_batch "Two helpers"; B="$BP"
 assert_json "the proposal names its driver session" "$B" .driver.session_id drv
 assert_json "...and the driver's SendMessage name" "$B" .driver.name repo-drv
 assert_json "...the repo's main checkout" "$B" .repo "$REPOP"
@@ -372,7 +384,7 @@ assert_eq "blockedBy: no refused order left a proposal behind" "none" "$got"
 
 batch "$(u3 ',"blockedBy":["one"],"covers":["BUG-3","REQ-001"],"packet":"p1"' ',"blockedBy":["two","two"]')"
 fleet drv po propose --file "$TMP/batch.json" & bg=$!
-for i in $(seq 1 60); do BO="$(newest_batch)"; [ -n "$BO" ] && [ "$(jq -r .title "$BO")" = "Order" ] && break; sleep 0.1; done
+wait_batch Order; BO="$BP"
 assert_json "projection: a unit keeps its blockers" "$BO" '.units[1].blockedBy | join(",")' "one"
 assert_json "projection: ...deduped" "$BO" '.units[2].blockedBy | join(",")' "two"
 assert_json "projection: ...what it covers" "$BO" '.units[1].covers | join(",")' "BUG-3,REQ-001"
@@ -469,7 +481,7 @@ assert_eq "coverage: no refused batch left a proposal behind" "none" "$got"
 # every issue covered or triaged: it goes out, carrying the list and the triage
 batch "$(cv ",$ISS"',"triage":[{"id":"REQ-3","as":"later","note":"Needs Adam on the columns"}]' ',"covers":["BUG-1"]' ',"covers":["BUG-2","BUG-1"]')"
 fleet drv cok propose --file "$TMP/batch.json" --wait-max 30 & bg=$!   # bounded: a red run must not hang
-for i in $(seq 1 60); do BC="$(newest_batch)"; [ -n "$BC" ] && [ "$(jq -r .title "$BC")" = "Sweep" ] && break; sleep 0.1; done
+wait_batch Sweep; BC="$BP"
 assert_json "coverage: the proposal carries the issue list" "$BC" '[.issues[].id] | join(",")' "BUG-1,BUG-2,REQ-3"
 assert_json "coverage: ...with titles" "$BC" '.issues[1].title' "Toast covers Approve"
 assert_json "coverage: ...and the triage" "$BC" '.triage[0] | "\(.id) \(.as) \(.note)"' "REQ-3 later Needs Adam on the columns"
@@ -496,7 +508,7 @@ assert_eq "tab: ...and is what tab waits when --wait-max isn't given" "yes" "$go
 alive
 batch '{"title":"Late","mergeWhenGreen":false,"units":[{"type":"feat","slug":"late","task":"Add late."},{"type":"feat","slug":"warned","task":"Add warned."}]}'
 fleet drv pl propose --file "$TMP/batch.json" --wait-max 30 & bg=$!   # bounded: a red run must not hang
-for i in $(seq 1 60); do BL="$(newest_batch)"; [ -n "$BL" ] && [ "$(jq -r .title "$BL")" = "Late" ] && break; sleep 0.1; done
+wait_batch Late; BL="$BP"
 decide "$BL" approve false
 wait $bg
 IDL="$(jq -r .id "$BL")"
@@ -595,7 +607,7 @@ assert_json "preflight: the merge steps every brief shares don't count; two unit
 alive
 batch '{"title":"Risky","mergeWhenGreen":false,"units":[{"type":"feat","slug":"pfa","task":"Build it, then git push --force and rm -rf build/."},{"type":"fix","slug":"pfb","task":"Fix it. Never force push, never rm -rf."}]}'
 fleet drv pfp propose --file "$TMP/batch.json" --wait-max 30 & bg=$!   # bounded: a red run must not hang
-for i in $(seq 1 60); do BP="$(newest_batch)"; [ -n "$BP" ] && [ "$(jq -r .title "$BP")" = "Risky" ] && break; sleep 0.1; done
+wait_batch Risky
 assert_json "pre-flight: a batch with risky briefs is proposed all the same" "$BP" .phase proposed
 decide "$BP" approve false
 wait $bg
@@ -609,11 +621,28 @@ assert_eq "pre-flight: ...never a unit whose brief only says not to" "not" "$got
 fleet drv pfs stop --batch "$(jq -r .id "$BP")"
 batch '{"title":"Calm","mergeWhenGreen":false,"units":[{"type":"feat","slug":"calm","task":"Add a toggle, with tests."}]}'
 fleet drv pfc propose --file "$TMP/batch.json" --wait-max 30 & bg=$!
-for i in $(seq 1 60); do BP="$(newest_batch)"; [ -n "$BP" ] && [ "$(jq -r .title "$BP")" = "Calm" ] && break; sleep 0.1; done
+wait_batch Calm
 decide "$BP" approve false
 wait $bg
 grep -q "🔍 Pre-flight: no risky phrasing in the briefs" "$TMP/pfc.out" && got=yes || got=no
 assert_eq "pre-flight: a clean batch's line says nothing risky was found" "yes" "$got"
 fleet drv pfcs stop --batch "$(jq -r .id "$BP")"
+
+# 2026-12-11 (M1, US-050): "a clean batch's line says nothing risky was found" failed inside make
+# deploy at load ~9: the test gave a proposal 60 polls of 0.1s to appear, and a loaded machine's
+# propose took longer -- so the test approved the previous batch and the new one never got its
+# answer. A propose that starts 7s late plays the loaded machine.
+SLOWF="$TMP/slow-fleet.sh"
+printf '#!/bin/sh\nsleep 7\nexec bash "%s" "$@"\n' "$F" > "$SLOWF"
+batch '{"title":"Slow","mergeWhenGreen":false,"units":[{"type":"feat","slug":"slow","task":"Clean up with rm -rf build/, then add a toggle."}]}'
+(cd "$REPO" && CLAUDE_CODE_SESSION_ID=drv CLAUDE_PID=4242 bash "$SLOWF" propose --file "$TMP/batch.json" --wait-max 40 > "$TMP/pfslow.out" 2>&1; echo $? > "$TMP/pfslow.rc") & bg=$!
+wait_batch Slow
+assert_json "pre-flight: a proposal that appears late (a loaded machine) is the one the test answers" "$BP" .title "Slow"
+decide "$BP" approve false
+wait $bg
+assert_eq "pre-flight: ...and it is approved" "0" "$(cat "$TMP/pfslow.rc")"
+grep -q "🔍 Pre-flight.*slow: rm -rf" "$TMP/pfslow.out" && got=yes || got=no
+assert_eq "pre-flight: ...its line still names the rm -rf its brief asks for" "yes" "$got"
+fleet drv pfslows stop --batch "$(jq -r .id "$BP")"
 
 finish
