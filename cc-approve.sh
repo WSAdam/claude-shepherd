@@ -427,48 +427,55 @@ ITERS=$(( GATE_TIMEOUT * 4 ))
 # (settings-hooks.json): the killed hook never reached the teardown below and the tile kept a dead
 # Approve. SECONDS is whole seconds, so +1 keeps a short wait from ending up to a second early.
 DEADLINE=$(( SECONDS + GATE_TIMEOUT + 1 ))
+WAIT_T0=$SECONDS   # 2026-12-11: how long the wait itself took goes in the timeout's log line
 DECISION=""
 PARKED=0
+# Claim the decision file if it holds OUR answer: 0 and DECISION set when it did. Someone else's
+# is put back (or parked). 2026-12-11 (M1, US-093): a function, so the wait can look once more
+# after its loop -- an answer written while the last poll slept past the deadline was never read.
+try_claim() {
+  [ -f "$DECISION_FILE" ] && mv "$DECISION_FILE" "$CLAIM" 2>/dev/null || return 1
+  VERB=""; RNONCE=""
+  read -r VERB RNONCE _ < "$CLAIM" 2>/dev/null || true
+  OURS=0
+  if [ -n "$RNONCE" ]; then
+    [ "$RNONCE" = "$NONCE" ] && OURS=1
+  else
+    # GNU stat FIRST, BSD second. `-f` is not a portable "BSD-only" probe: on GNU
+    # coreutils `stat -f` means FILE SYSTEM status and SUCCEEDS, so a BSD-first
+    # fallback returns a mount point ("/") instead of an mtime and every legacy
+    # answer is judged stale. `stat -c` is rejected outright by BSD stat (exit 1,
+    # nothing on stdout), so this order is unambiguous on both. (2026-09-17, found
+    # by running the suite on Linux in CI.)
+    MTIME="$(stat -c %Y "$CLAIM" 2>/dev/null || stat -f %m "$CLAIM" 2>/dev/null)"
+    case "$MTIME" in ''|*[!0-9]*) MTIME=0 ;; esac
+    [ "$MTIME" -gt "$NOW" ] && OURS=1
+  fi
+  if [ "$OURS" = 1 ]; then
+    DECISION="$VERB"
+    rm -f "$CLAIM" 2>/dev/null || true
+    take_note   # an allow clears its sidecar too; only the deny branch uses the text
+    return 0
+  fi
+  if ln "$CLAIM" "$DECISION_FILE" 2>/dev/null; then   # atomic no-clobber restore
+    rm -f "$CLAIM" 2>/dev/null || true
+  else
+    # EEXIST: the panel wrote a FRESH decision while we held this one. The
+    # held answer is a sibling's -- rm'ing it here silently destroyed a human
+    # decision (that waiter then timed out to the native prompt with no
+    # trace). Park it under a unique name instead: diagnosable on disk, never
+    # consumed by mistake, swept by cc_remove's .claim.* glob on SessionEnd.
+    # PARKED counts up so a second collision in a later iteration can't
+    # overwrite the first parked answer.
+    mv "$CLAIM" "${CLAIM}.parked.${PARKED}" 2>/dev/null || true
+    echo "[cc-approve] ⚠️ unconsumed sibling decision collided with a fresh write — parked as ${CLAIM##*/}.parked.${PARKED} (that waiter falls back to the native prompt)" >&2
+    PARKED=$(( PARKED + 1 ))
+  fi
+  return 1
+}
 i=0
 while [ "$i" -lt "$ITERS" ] && [ "$SECONDS" -lt "$DEADLINE" ]; do
-  if [ -f "$DECISION_FILE" ] && mv "$DECISION_FILE" "$CLAIM" 2>/dev/null; then
-    VERB=""; RNONCE=""
-    read -r VERB RNONCE _ < "$CLAIM" 2>/dev/null || true
-    OURS=0
-    if [ -n "$RNONCE" ]; then
-      [ "$RNONCE" = "$NONCE" ] && OURS=1
-    else
-      # GNU stat FIRST, BSD second. `-f` is not a portable "BSD-only" probe: on GNU
-      # coreutils `stat -f` means FILE SYSTEM status and SUCCEEDS, so a BSD-first
-      # fallback returns a mount point ("/") instead of an mtime and every legacy
-      # answer is judged stale. `stat -c` is rejected outright by BSD stat (exit 1,
-      # nothing on stdout), so this order is unambiguous on both. (2026-09-17, found
-      # by running the suite on Linux in CI.)
-      MTIME="$(stat -c %Y "$CLAIM" 2>/dev/null || stat -f %m "$CLAIM" 2>/dev/null)"
-      case "$MTIME" in ''|*[!0-9]*) MTIME=0 ;; esac
-      [ "$MTIME" -gt "$NOW" ] && OURS=1
-    fi
-    if [ "$OURS" = 1 ]; then
-      DECISION="$VERB"
-      rm -f "$CLAIM" 2>/dev/null || true
-      take_note   # an allow clears its sidecar too; only the deny branch uses the text
-      break
-    fi
-    if ln "$CLAIM" "$DECISION_FILE" 2>/dev/null; then   # atomic no-clobber restore
-      rm -f "$CLAIM" 2>/dev/null || true
-    else
-      # EEXIST: the panel wrote a FRESH decision while we held this one. The
-      # held answer is a sibling's -- rm'ing it here silently destroyed a human
-      # decision (that waiter then timed out to the native prompt with no
-      # trace). Park it under a unique name instead: diagnosable on disk, never
-      # consumed by mistake, swept by cc_remove's .claim.* glob on SessionEnd.
-      # PARKED counts up so a second collision in a later iteration can't
-      # overwrite the first parked answer.
-      mv "$CLAIM" "${CLAIM}.parked.${PARKED}" 2>/dev/null || true
-      echo "[cc-approve] ⚠️ unconsumed sibling decision collided with a fresh write — parked as ${CLAIM##*/}.parked.${PARKED} (that waiter falls back to the native prompt)" >&2
-      PARKED=$(( PARKED + 1 ))
-    fi
-  fi
+  try_claim && break
   # #28: verify/replay the arming (~1Hz). cc-status.sh's snapshot->jq->mv apply
   # still has a residual lost-update window (and a bounded-retry exhaustion path)
   # where its mv replaces the file with content computed from a PRE-ARM snapshot,
@@ -486,6 +493,9 @@ while [ "$i" -lt "$ITERS" ] && [ "$SECONDS" -lt "$DEADLINE" ]; do
   sleep 0.25
   i=$(( i + 1 ))
 done
+# One last look: the final poll may have slept past the deadline with Adam's answer landing in it.
+[ -n "$DECISION" ] || try_claim || true
+WAITED=$(( SECONDS - WAIT_T0 ))   # the wait alone: the teardown below is not part of it
 
 # R3-18: ownership-aware gate teardown. Two concurrent gated requests on one session
 # key (parallel subagents share session_id) both write gate:"waiting"+gate_nonce. If the
@@ -563,6 +573,6 @@ fi
 # a sibling's re-armed pending must survive our timeout (see clear_own_pending).
 clear_own_pending
 [ -z "$ALWAYS_ASK" ] || step_aside "no answer in ${GATE_TIMEOUT}s"
-echo "[cc-approve] ⚠️  timeout after ${GATE_TIMEOUT}s, falling back to native prompt ($KEY)" >&2
+echo "[cc-approve] ⚠️  timeout after ${GATE_TIMEOUT}s (waited ${WAITED}s), falling back to native prompt ($KEY)" >&2
 ledger_decision fallback timeout-fallback
 exit 0

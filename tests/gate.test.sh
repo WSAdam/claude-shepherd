@@ -1328,11 +1328,49 @@ had_hb=0; [ -f "$HB" ] && { had_hb=1; cp -p "$HB" "$TMP/hb.saved"; }
 date +%s > "$HB"; touch "$FLAG"
 t0=$SECONDS
 out="$(printf '%s' "$GATED" | PATH="$SLOW:$PATH" CC_GATE_FLAG="$FLAG" CC_PANEL_MAX_AGE=99999 CC_GATE_TIMEOUT=2 \
-  bash "$APP" 2>/dev/null)"
+  bash "$APP" 2>"$TMP/gate-slow.err")"
 el=$(( SECONDS - t0 ))
-assert_eq "gate: a slow poll can't stretch the wait past its timeout (GATE_TIMEOUT=2 took ${el}s)" "yes" \
-  "$([ "$el" -le 5 ] && echo yes || echo no)"
+# 2026-12-11 (M1, US-093; a requirement change in WHAT is measured): this timed the whole hook, its
+# start-up included, and failed once in make test at load ~7.6 (11s). What it protects is the wait:
+# it ends by the clock, within GATE_TIMEOUT plus the second's rounding plus one poll (a slow one here).
+waited="$(sed -n 's/.*timeout after [0-9]*s (waited \([0-9]*\)s).*/\1/p' "$TMP/gate-slow.err")"
+assert_eq "gate: a slow poll can't stretch the wait past its timeout (GATE_TIMEOUT=2 waited ${waited:-?}s, ${el}s in all)" "yes" \
+  "$([ -n "$waited" ] && [ "$waited" -le 5 ] && echo yes || echo no)"
 assert_eq "gate: ...and it still disarms (no gate left waiting)" "none" "$(jq -r '.gate // "none"' "$TMP/g1.json" 2>/dev/null)"
+# a loaded machine: every process starts slowly (a slowed jq), so the hook as a whole runs long --
+# but its wait still ends by the clock
+SLOWJQ="$TMP/slowjq"; mkdir -p "$SLOWJQ"
+printf '#!/bin/sh\n/bin/sleep 0.4\nexec %s "$@"\n' "$(command -v jq)" > "$SLOWJQ/jq"; chmod +x "$SLOWJQ/jq"
+date +%s > "$HB"
+t0=$SECONDS
+out="$(printf '%s' "$GATED" | PATH="$SLOWJQ:$SLOW:$PATH" CC_GATE_FLAG="$FLAG" CC_PANEL_MAX_AGE=99999 CC_GATE_TIMEOUT=2 \
+  bash "$APP" 2>"$TMP/gate-load.err")"
+el=$(( SECONDS - t0 ))
+waited="$(sed -n 's/.*timeout after [0-9]*s (waited \([0-9]*\)s).*/\1/p' "$TMP/gate-load.err")"
+assert_eq "gate: on a loaded machine (slow start-up, ${el}s in all) the wait still ends by the clock (waited ${waited:-?}s)" "yes" \
+  "$([ -n "$waited" ] && [ "$waited" -le 5 ] && echo yes || echo no)"
+assert_eq "gate: ...(the fixture is slow enough that timing the whole hook would have failed)" "yes" \
+  "$([ "$el" -gt 5 ] && echo yes || echo no)"
+# 2026-12-11 (M1, US-093): an answer written after the last look, while the final poll slept past
+# the deadline, was never read: the gate fell back to Claude's own prompt though Adam had answered.
+LATE="$TMP/latesleep"; mkdir -p "$LATE"
+cat > "$LATE/sleep" <<EOF
+#!/bin/sh
+# once the gate is armed: sleep past its deadline, and Adam's answer lands at the end of that sleep
+n="\$(jq -r '.pending.nonce // empty' "$TMP/g1.json" 2>/dev/null)"
+if [ -n "\$n" ] && [ ! -f "$LATE/done" ]; then
+  touch "$LATE/done"
+  /bin/sleep 3
+  printf 'allow %s' "\$n" > "$TMP/g1.decision.tmp" && mv "$TMP/g1.decision.tmp" "$TMP/g1.decision"
+  exit 0
+fi
+exec /bin/sleep "\$@"
+EOF
+chmod +x "$LATE/sleep"
+date +%s > "$HB"
+out="$(printf '%s' "$GATED" | PATH="$LATE:$PATH" CC_GATE_FLAG="$FLAG" CC_PANEL_MAX_AGE=99999 CC_GATE_TIMEOUT=1 \
+  bash "$APP" 2>/dev/null)"
+assert_eq "gate: an answer that lands just as the wait runs out is still taken (allow)" "allow" "$(decision "$out")"
 [ "$had_flag" = 1 ] || rm -f "$FLAG"
 if [ "$had_hb" = 1 ]; then mv "$TMP/hb.saved" "$HB"; else rm -f "$HB"; fi
 # the hook's timeout in the shipped wiring leaves room for the wait plus start-up and teardown
