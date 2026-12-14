@@ -26,7 +26,9 @@ post() {
       tool_input:{command:$c}, tool_response:{stdout:$o, stderr:"", interrupted:false, isImage:false}}' \
     | CLAUDE_CODE_ENTRYPOINT=claude-vscode bash "$CS" posttooluse >/dev/null 2>&1
 }
-cap() { cat "$CC_MERGE_DIR/$1.captured.json" 2>/dev/null; }
+# rec <key>: the whole record; cap <key>: its newest run (2026-12-14: the record keeps the last runs)
+rec() { cat "$CC_MERGE_DIR/$1.captured.json" 2>/dev/null; }
+cap() { rec "$1" | jq -c '.runs[-1] // empty' 2>/dev/null; }
 
 post k1 Bash "deno task test > /tmp/t.txt 2>&1; tail -1 /tmp/t.txt" "ok | 12 passed (1 step) | 0 failed (3s)"
 assert_eq "a successful run of the capture command is recorded" "yes" "$([ -n "$(cap k1)" ] && echo yes || echo no)"
@@ -56,6 +58,28 @@ ok | 99 passed | 0 failed"
 post k7 Bash "deno task test" "$big"
 assert_eq "a long output keeps its last 4000 characters, the summary included" "4000 yes" \
   "$(cap k7 | jq -r '.output | length') $(cap k7 | jq -r .output | grep -q 'ok | 99 passed' && echo yes || echo no)"
+
+# ---- a mention is no run, and a run keeps the code it tested (2026-12-14) ----
+# 2026-12-14: a Chargeback Sentinel unit's `cc-merge.sh request --tests "deno task test: 8291 passed"`
+# was recorded over its real run, so the batch grant waited for Adam's click anyway.
+post m1 Bash "deno task test 2>&1 | tail -3" "ok | 12 passed | 0 failed"
+post m1 Bash "~/.claude/cc-merge.sh request --worktree $REPO --tests \"deno task test: 12 passed\"" "waiting for Adam"
+assert_eq "a later command that mentions the capture doesn't replace the run" \
+  "deno task test 2>&1 | tail -3" "$(rec m1 | jq -r '.runs[0].command')"
+assert_eq "...both are kept, oldest first" "2" "$(rec m1 | jq -r '.runs | length')"
+for n in 1 2 3 4 5 6 7 8 9; do post m2 Bash "deno task test # $n" "ok | $n passed | 0 failed"; done
+assert_eq "the last 8 are kept" "8 deno task test # 2" "$(rec m2 | jq -r '.runs | length') $(rec m2 | jq -r '.runs[0].command')"
+
+# 2026-12-14: a unit runs its suite, then commits -- its run had uncommitted changes and never counted
+printf 'z\n' >> "$REPO/a.txt"; printf 'new\n' > "$REPO/b.txt"
+post t1 Bash "deno task test" "ok | 12 passed | 0 failed"
+assert_eq "a run with uncommitted changes leaves the session's staging as it was" \
+  "$(printf ' M a.txt\n?? b.txt')" "$(git -C "$REPO" status --porcelain)"
+git -C "$REPO" add -A && git -C "$REPO" -c user.email=t@example.invalid -c user.name=t commit -qm two
+assert_eq "...and records the code it tested: the commit made of those changes holds the same" \
+  "$(git -C "$REPO" rev-parse 'HEAD^{tree}')" "$(cap t1 | jq -r .tree)"
+post t2 Bash "deno task test" "ok | 12 passed | 0 failed"
+assert_eq "a run on a clean tree records its commit's code" "$(git -C "$REPO" rev-parse 'HEAD^{tree}')" "$(cap t2 | jq -r .tree)"
 
 printf '{}' > "$CC_CONFIG_FILE"
 post k8 Bash "deno task test" "ok | 1 passed | 0 failed"

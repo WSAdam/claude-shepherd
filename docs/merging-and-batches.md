@@ -220,11 +220,16 @@ A repo whose suite is too slow to run a second time can take the unit's own run 
 
 - When the unit's session runs a command containing `deno task test` and it succeeds, Shepherd's
   own hook (`cc-status.sh`, on PostToolUse) records the command, the last 4,000 characters of its
-  output, the worktree, the commit and whether anything was uncommitted or untracked.
-- That run counts as the gate's pass only for the exact commit the review describes, in the unit's
-  own worktree, with a clean tree, and only when the output's own summary shows tests passing and
-  none failing. The review says *passed (the unit's own run, captured by Shepherd's hook)*, with
-  the count.
+  output, the worktree, the commit, whether anything was uncommitted or untracked, and the code it
+  ran on (its tree, uncommitted changes included). It keeps the session's last 8 such commands.
+- Only a command that **runs** it counts: `deno task test` at the start of a command (after `cd …
+  &&`, a pipe, `;` or `NAME=value` settings is fine), never inside quotes. So a merge request whose
+  `--tests "deno task test: 8291 passed"` mentions it, an `echo` or a commit message is no run, and
+  it never takes the real run's place (2026-12-14).
+- The unit's newest run in its own worktree counts as the gate's pass when the commit the review
+  describes holds exactly the code that run tested, whether it was committed before or after the
+  run, and only when the output's own summary shows tests passing and none failing. The review
+  says *passed (the unit's own run, captured by Shepherd's hook)*, with the count.
 - With no such run yet there is no gate: **Merge** works as always, and a batch's grant waits for
   your click, as it would without a gate. Nothing runs after the merge either.
 - The summary line has to reach the command's output. A run whose output went only to a file

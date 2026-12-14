@@ -2775,7 +2775,7 @@ cc_todo_before() { # $1 key, $2 hook input, $3 cwd
 # in, its commit and whether nothing was uncommitted or untracked. core.capturedGate decides. Costs
 # nothing for most commands: the config is read only when the command mentions "test" at all.
 cc_capture_test_run() { # $1 key, $2 hook input, $3 cwd
-  local key="$1" input="$2" cwd="$3" cmd caps cap hit="" top head clean tmp
+  local key="$1" input="$2" cwd="$3" cmd caps cap hit="" top head clean tmp tree="" idx tidx prev old
   case "$key" in ''|.|..|*/*) return 0 ;; esac
   cc_have_jq || return 0
   cmd="$(cc_get "$input" '.tool_input.command')"
@@ -2793,11 +2793,32 @@ EOF
   top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" || return 0
   head="$(git -C "$cwd" rev-parse HEAD 2>/dev/null)" || return 0
   if [ -z "$(git -C "$cwd" status --porcelain --untracked-files=all 2>/dev/null)" ]; then clean=true; else clean=false; fi
+  # 2026-12-14: the code it ran on, as a tree -- uncommitted changes included, ignored files not -- so a
+  # suite run just before the commit counts when the commit holds exactly that code (core.capturedGate).
+  # Built in a copy of the index: the session's own staging is never touched.
+  if [ "$clean" = true ]; then
+    tree="$(git -C "$cwd" rev-parse 'HEAD^{tree}' 2>/dev/null)"
+  else
+    idx="$(git -C "$cwd" rev-parse --path-format=absolute --git-path index 2>/dev/null)"
+    tidx="$(mktemp "${TMPDIR:-/tmp}/cc-capture-index.XXXXXX" 2>/dev/null)" && {
+      rm -f "$tidx"
+      { [ -n "$idx" ] && [ -f "$idx" ] && cp "$idx" "$tidx" 2>/dev/null; } || true
+      tree="$(GIT_INDEX_FILE="$tidx" git -C "$cwd" add -A >/dev/null 2>&1 \
+        && GIT_INDEX_FILE="$tidx" git -C "$cwd" write-tree 2>/dev/null)" || tree=""
+      rm -f "$tidx" "$tidx.lock"
+    }
+  fi
   mkdir -p "$CC_MERGE_DIR" 2>/dev/null || return 0
+  # 2026-12-14: the session's last runs, not just one -- a later command that only mentions the capture
+  # (a merge request's --tests text) can't push the real run out; core.capturedGate picks the run
+  prev="$CC_MERGE_DIR/$key.captured.json"
+  old="$(jq -c 'if (.runs | type) == "array" then .runs elif (.command | type) == "string" then [.] else [] end' "$prev" 2>/dev/null)"
+  [ -n "$old" ] || old='[]'
   tmp="$CC_MERGE_DIR/$key.captured.json.tmp.$$"
-  if printf '%s' "$input" | jq -c --arg top "$top" --arg head "$head" --argjson clean "$clean" --argjson at "$(cc_now)" \
-       '{v:1, command:(.tool_input.command // ""), top:$top, head:$head, clean:$clean, at:$at,
-         output:(((.tool_response.stdout // "") + "\n" + (.tool_response.stderr // "")) | .[-4000:])}' > "$tmp" 2>/dev/null; then
+  if printf '%s' "$input" | jq -c --arg top "$top" --arg head "$head" --argjson clean "$clean" --arg tree "$tree" \
+       --argjson at "$(cc_now)" --argjson old "$old" \
+       '{v:2, runs: (($old + [{command:(.tool_input.command // ""), top:$top, head:$head, clean:$clean, tree:$tree, at:$at,
+         output:(((.tool_response.stdout // "") + "\n" + (.tool_response.stderr // "")) | .[-4000:])}]) | .[-8:])}' > "$tmp" 2>/dev/null; then
     mv "$tmp" "$CC_MERGE_DIR/$key.captured.json" 2>/dev/null || rm -f "$tmp"
   else
     rm -f "$tmp"

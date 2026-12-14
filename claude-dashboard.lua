@@ -6160,7 +6160,8 @@ function FX.mergeGate(r, facts, cfg)
   if gate.capture then
     local rec
     pcall(function() rec = core.json.decode(FX.readFile(FX.MERGE_DIR .. "/" .. r.key .. ".captured.json") or "null") end)
-    return (core.capturedGate(type(rec) == "table" and rec or nil, r, facts and facts.sha, gate.capture))
+    -- 2026-12-14: with the commit's tree, so a run that tested exactly its code counts (core.capturedGate)
+    return (core.capturedGate(type(rec) == "table" and rec or nil, r, facts and facts.sha, gate.capture, facts and facts.tree))
   end
   local gkey = core.mergeGateKey(r, facts and facts.sha)
   if not gkey then return nil end

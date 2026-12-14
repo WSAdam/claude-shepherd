@@ -2563,6 +2563,9 @@ function M.mergeFactsCmd(req)
     -- the worktree's HEAD commit: the test gate (2026-09-17) is keyed on it, so a new
     -- commit in the worktree re-runs the suite instead of reusing the old verdict
     "echo @@sha", W .. " rev-parse HEAD 2>/dev/null",
+    -- 2026-12-14: the code that commit holds, so a captured run that tested exactly that code counts
+    -- (M.capturedGate), even one made just before the commit
+    "echo @@tree", W .. " rev-parse 'HEAD^{tree}' 2>/dev/null",
     "echo @@status", W .. " status --porcelain 2>/dev/null | head -n 20",
     "echo @@ahead", G .. " rev-list --count " .. range .. " 2>/dev/null",
     "echo @@behind", G .. " rev-list --count " .. req.branch .. ".." .. req.base .. " 2>/dev/null",
@@ -2593,6 +2596,7 @@ function M.parseMergeFacts(out, req)
   end
   f.head = first("head"); if f.head == "" then f.head = nil end
   f.sha = first("sha"):match("^%x+$") or nil
+  f.tree = first("tree"):match("^%x+$") or nil
   for _, l in ipairs(sec.status or {}) do if l:match("%S") then f.dirty[#f.dirty + 1] = l end end
   f.clean = (#f.dirty == 0)
   f.ahead = tonumber(first("ahead"):match("%d+") or "") or 0
@@ -2717,34 +2721,89 @@ function M.capturedTestsGreen(output)
   return true, passed
 end
 
--- The captured record as this request's gate: { state = "passed", captured, command, tests } when
--- it is the capture command, run in the request's worktree, on exactly `sha`, with nothing
--- uncommitted, and green; else nil, why.
-function M.capturedGate(rec, req, sha, capture)
-  if type(rec) ~= "table" then return nil, "the unit hasn't run it on this commit" end
-  if type(req) ~= "table" or type(capture) ~= "string" or capture == "" then return nil, "no capture gate" end
-  -- the command itself, as a whole word: `deno task test:unit` merely starts the same and runs less
-  local whole = false
-  if type(rec.command) == "string" then
-    local from = 1
-    while true do
-      local s, e = rec.command:find(capture, from, true)
-      if not s then break end
-      local before, after = rec.command:sub(s - 1, s - 1), rec.command:sub(e + 1, e + 1)
-      if not before:match("[%w_:%-]") and not after:match("[%w_:%-]") then whole = true; break end
-      from = e + 1
+-- Is `command` a run of `capture` -- the shell would run it as a command -- rather than text that
+-- mentions it? (2026-12-14: a Chargeback Sentinel unit's `cc-merge.sh request --tests "deno task test:
+-- 8291 passed"` was captured as its test run and took the real run's place.) The capture counts at
+-- the start of a command -- the line's start, after ; & | ( ) { } or a newline, after NAME=value
+-- settings or a keyword like `if`/`time` -- outside any quotes and comments, and as a whole word:
+-- `deno task test:unit` merely starts the same and runs less.
+local RUN_PREFIX_WORDS = { ["if"] = true, ["then"] = true, ["else"] = true, ["elif"] = true, ["do"] = true,
+  ["while"] = true, ["until"] = true, ["time"] = true, ["!"] = true, ["exec"] = true, ["env"] = true,
+  ["nohup"] = true, ["command"] = true }
+function M.capturedRunOf(command, capture)
+  if type(command) ~= "string" or type(capture) ~= "string" or capture == "" then return false end
+  local n, i, start = #command, 1, true
+  -- the index just past the word at j: quotes inside it are part of it
+  local function wordEnd(j)
+    local q
+    while j <= n do
+      local c = command:sub(j, j)
+      if q == "'" then
+        if c == "'" then q = nil end
+        j = j + 1
+      elseif q == '"' then
+        if c == "\\" then j = j + 2 elseif c == '"' then q = nil; j = j + 1 else j = j + 1 end
+      elseif c == "\\" then j = j + 2
+      elseif c == "'" or c == '"' then q = c; j = j + 1
+      elseif c:match("[%s;&|(){}]") then break
+      else j = j + 1 end
+    end
+    return j
+  end
+  while i <= n do
+    local c = command:sub(i, i)
+    if c == "\n" or c:match("[;&|(){}]") then start = true; i = i + 1
+    elseif c:match("%s") then i = i + 1
+    elseif c == "#" then                              -- a comment, to the line's end
+      local nl = command:find("\n", i, true)
+      if not nl then break end
+      i = nl
+    else
+      if start and command:sub(i, i + #capture - 1) == capture
+         and not command:sub(i + #capture, i + #capture):match("[%w_:%-]") then
+        return true
+      end
+      local j = wordEnd(i)
+      local word = command:sub(i, j - 1)
+      if not (start and (word:match("^[%a_][%w_]*=") or RUN_PREFIX_WORDS[word])) then start = false end
+      i = j
     end
   end
-  if not whole then return nil, "its last test run wasn't " .. capture end
-  if M.normDir(rec.top or "") ~= M.normDir(req.worktree or "") then return nil, "it ran in another checkout" end
-  if type(sha) ~= "string" or type(rec.head) ~= "string" or rec.head:lower() ~= sha:lower() then
-    return nil, "it ran on another commit"
+  return false
+end
+
+-- The captured record as this request's gate: { state = "passed", captured, command, tests } when the
+-- unit's newest run of the capture command in the request's worktree tested exactly this commit's
+-- code, and was green; else nil, why. The record keeps the session's last runs (v2: { runs }, oldest
+-- first; v1 was one run), so a later command that only mentions the capture can't push the run out.
+-- Same code (2026-12-14): the run's tree -- its working copy, uncommitted changes included -- equals
+-- the commit's (`tree`, from the merge facts), so a suite run just before the commit counts. Without
+-- both trees, the run must have been on exactly `sha` with nothing uncommitted.
+function M.capturedGate(rec, req, sha, capture, tree)
+  if type(rec) ~= "table" then return nil, "the unit hasn't run it on this commit" end
+  if type(req) ~= "table" or type(capture) ~= "string" or capture == "" then return nil, "no capture gate" end
+  local runs = type(rec.runs) == "table" and rec.runs or { rec }
+  local r, elsewhere
+  for k = #runs, 1, -1 do
+    local x = runs[k]
+    if type(x) == "table" and M.capturedRunOf(x.command, capture) then
+      if M.normDir(x.top or "") == M.normDir(req.worktree or "") then r = x; break end
+      elsewhere = true
+    end
   end
-  if rec.clean ~= true then return nil, "it ran with uncommitted changes" end
-  local ok, n = M.capturedTestsGreen(rec.output)
+  if not r then return nil, elsewhere and "it ran in another checkout" or ("its last test run wasn't " .. capture) end
+  local function hex(v) return type(v) == "string" and v:match("^%x+$") and v:lower() or nil end
+  local runTree, commitTree = hex(r.tree), hex(tree)
+  if runTree and commitTree then
+    if runTree ~= commitTree then return nil, "it ran on other code than this commit" end
+  else
+    if not hex(sha) or hex(r.head) ~= hex(sha) then return nil, "it ran on another commit" end
+    if r.clean ~= true then return nil, "it ran with uncommitted changes" end
+  end
+  local ok, n = M.capturedTestsGreen(r.output)
   if not ok then return nil, "its output: " .. tostring(n) end
   return { state = "passed", captured = true, command = capture, testsSeen = { seen = "counted", n = n },
-           at = tonumber(rec.at) }
+           at = tonumber(r.at) }
 end
 
 -- ---- The repo-declared gate (2026-09-29, build program unit 19) ----------------------------

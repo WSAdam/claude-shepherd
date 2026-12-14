@@ -16337,6 +16337,53 @@ do
   check("...and a failed one doesn't", core.capturedTestsGreen("-- a.test.lua: 5 run, 1 failed --\n❌ SOME TESTS FAILED\n") == false)
 end
 
+-- ---- A test run is a command that runs, not one that mentions it (2026-12-14) ----
+do
+  -- 2026-12-14: a Chargeback Sentinel unit ran `deno task test` (8291 passed), then asked to merge with
+  -- `cc-merge.sh request --tests "deno task test: 8291 passed ..."`. The hook took that text for a run
+  -- and wrote it over the real one, so the grant waited for Adam's click anyway.
+  local C = "deno task test"
+  local MERGE_REQ = "~/.claude/cc-merge.sh request --base master --worktree /r/CBS/.claude/worktrees/u1"
+    .. " --summary \"Filters on the drill-down page.\""
+    .. " --tests \"deno task test: 8291 passed / 0 failed (2 ignored); deno task check green\""
+  check("a command run is a run", core.capturedRunOf("deno task test", C) == true)
+  check("...after cd and &&, piped", core.capturedRunOf("cd /r/x && deno task test 2>&1 | tail -3", C) == true)
+  check("...after ; and settings for it", core.capturedRunOf("set -o pipefail; INFRA_URL= KEEP_SESSION_KV=false deno task test", C) == true)
+  check("...on its own line", core.capturedRunOf("cd /r/x\ndeno task test", C) == true)
+  check("...in a subshell", core.capturedRunOf("(cd /r/x && deno task test)", C) == true)
+  check("...after a quoted string that holds an escaped quote", core.capturedRunOf('echo "say \\"hi\\"" && deno task test', C) == true)
+  check("a merge request's --tests text is not a run", core.capturedRunOf(MERGE_REQ, C) == false)
+  check("...nor that text in single quotes", core.capturedRunOf("~/.claude/cc-merge.sh request --tests 'ran deno task test, all green'", C) == false)
+  check("...nor an echo of it", core.capturedRunOf("echo deno task test", C) == false)
+  check("...nor a commit message", core.capturedRunOf('git commit -m "run deno task test before merging"', C) == false)
+  check("...nor a search for it", core.capturedRunOf("grep -rn 'deno task test' docs", C) == false)
+  check("...nor a narrower task that starts the same", core.capturedRunOf("deno task test:unit", C) == false)
+
+  local WT, SHA, TREE = "/r/CBS/.claude/worktrees/u1", string.rep("a", 40), string.rep("c", 40)
+  local req = { worktree = WT, branch = "feat/u1", nonce = "n1" }
+  local GREEN = "ok | 8291 passed | 0 failed (2 ignored) (3m1s)\n"
+  local run = { command = "deno task test 2>&1 | tail -3", top = WT, head = SHA, clean = true, tree = TREE, output = GREEN, at = 100 }
+  local ask = { command = MERGE_REQ, top = "/r/CBS", head = SHA, clean = false, tree = string.rep("d", 40), output = "", at = 200 }
+  local g = core.capturedGate({ v = 2, runs = { run, ask } }, req, SHA, C, TREE)
+  check("the unit's run still counts after its merge request mentioned the command",
+        g and g.state == "passed" and g.testsSeen and g.testsSeen.n == 8291)
+  local red = { command = "deno task test", top = WT, head = SHA, clean = true, tree = TREE,
+                output = "FAILED | 8290 passed | 1 failed (3m2s)\n", at = 150 }
+  check("...but a later real run that failed takes its place",
+        core.capturedGate({ v = 2, runs = { run, red, ask } }, req, SHA, C, TREE) == nil)
+  -- 2026-12-14: a unit runs its suite, then commits -- its run had uncommitted changes, so it never
+  -- counted, though the commit holds exactly the code it tested
+  local early = { command = "deno task test", top = WT, head = string.rep("b", 40), clean = false, tree = TREE, output = GREEN, at = 100 }
+  check("a run made before the commit counts when the commit holds exactly the code it tested",
+        (core.capturedGate({ v = 2, runs = { early } }, req, SHA, C, TREE)) ~= nil)
+  check("...not when the commit holds other code", core.capturedGate({ v = 2, runs = { early } }, req, SHA, C, string.rep("e", 40)) == nil)
+  check("...nor when Shepherd couldn't read the commit's code", core.capturedGate({ v = 2, runs = { early } }, req, SHA, C, nil) == nil)
+  check("an older single record still reads as before", (core.capturedGate(run, req, SHA, C)) ~= nil)
+  check("the commit's code (its tree) is in the merge facts",
+        core.mergeFactsCmd({ commonDir = "/g", worktree = WT, base = "master", branch = "feat/u1" }):find("rev-parse 'HEAD^{tree}'", 1, true) ~= nil)
+  check("...and read from them", (core.parseMergeFacts("@@tree\n" .. TREE .. "\n", req) or {}).tree == TREE)
+end
+
 -- ---- An idle session's mail goes by its waiter, not by typing (2026-12-11) ----
 do
   -- 2026-12-11 (M1, US-087): an idle session in a VS Code window shared with other sessions got
