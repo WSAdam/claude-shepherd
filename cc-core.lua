@@ -9945,7 +9945,8 @@ M.READONLY_GIT_LIST = { branch = { "", "-a", "-v", "-vv", "-r", "--list", "--sho
   stash = { "list", "show" }, worktree = { "list" }, remote = { "", "-v", "show", "get-url" },
   config = { "--get", "--list", "-l", "--get-all" }, tag = { "", "-l", "--list" } }
 M.TEST_RUNNERS = { "make test", "make check", "npm test", "npm run test", "yarn test", "pnpm test",
-  "bun test", "deno test", "deno task test", "go test", "cargo test", "isolate test" }
+  "bun test", "deno test", "deno task test", "go test", "cargo test", "isolate test",
+  "playwright test", "astro check" }   -- 2026-12-14: npx playwright test / npx astro check (the Astro projects)
 M.READ_TOOLS = { Read = true, Grep = true, Glob = true, LS = true, WebFetch = true, WebSearch = true,
   NotebookRead = true, TodoWrite = true, ToolSearch = true, TaskOutput = true, BashOutput = true,
   ListMcpResourcesTool = true, ReadMcpResourceTool = true }

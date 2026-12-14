@@ -16423,6 +16423,15 @@ do
   check("...nothing to read, nothing", core.unitTiming(nil, "u2") == nil and core.unitTiming("", "u2") == nil)
 end
 
+-- ---- the Astro projects' test runs count (2026-12-14) ----
+do
+  -- 2026-12-14 (an open TODO): npx playwright test and astro check weren't counted as running tests
+  check("npx playwright test is a test run", core.bashIsTest("npx playwright test --project=chromium") == true)
+  check("astro check is a test run", core.bashIsTest("npx astro check") == true)
+  check("npx vitest run is a test run", core.bashIsTest("npx vitest run") == true)
+  check("...while playwright install isn't", core.bashIsTest("npx playwright install chromium") == false)
+end
+
 -- ---- the Speed tab (2026-12-14, US-232) ----
 do
   -- Adam: "a feature for tracking efficiencies in a new tab next to compare". The tab reads
