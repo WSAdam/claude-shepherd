@@ -19435,8 +19435,11 @@ local HTML = [[
       });
       out.push('</div></div>');
       if(shown.length){
-        out.push('<div class="sp-note">Changes in these weeks (click one for before / after):</div>');
-        shown.forEach(function(m){ out.push('<button class="sp-ml" data-speed-split="' + esc(m.date) + '">◆ ' + esc(String(m.date).slice(5) + " · " + m.title) + '</button>'); });
+        // 2026-12-14: the 6 newest -- the live changelog put 26 on 8 weeks; every one stays on the bars
+        shown.sort(function(a, b){ return String(b.date).localeCompare(String(a.date)); });
+        out.push('<div class="sp-note">Recent changes (click one for before / after):</div>');
+        shown.slice(0, 6).forEach(function(m){ out.push('<button class="sp-ml" data-speed-split="' + esc(m.date) + '">◆ ' + esc(String(m.date).slice(5) + " · " + m.title) + '</button>'); });
+        if(shown.length > 6) out.push('<div class="sp-note">…and ' + (shown.length - 6) + ' more on the bars (hover a ◆)</div>');
       }
       if(d.biggest) out.push('<div class="sp-big">' + esc(d.biggest) + '</div>');
       // a row per project with batch work in these weeks: this week, last week beside it

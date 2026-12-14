@@ -56,6 +56,15 @@ check("...none for a project with no batch units in these weeks", !w.includes("Q
 check("...this week's numbers with last week's beside them", w.includes('<td>24 min <span class="sp-dim">(90 min)</span></td>'));
 check("no project name reaches the page unescaped", !w.includes("<b>"));
 
+// 2026-12-14: the live changelog put 26 markers on the 8 weeks shown; the list under the bars ran 26
+// lines. It shows the 6 newest; the rest stay on the bars.
+const many = Object.assign({}, weekly, { markerWeeks: { "2026-12-14": [] } });
+for (let i = 1; i <= 9; i++) many.markerWeeks["2026-12-14"].push({ date: "2026-12-1" + (i % 10), title: "change " + i });
+const m = api.speedHtml(many, "");
+check("the changes list shows the 6 newest, and says how many more are on the bars",
+  count(m, 'class="sp-ml"') === 6 && m.includes("change 9") && !m.includes(">◆ 12-11 · change 1<") && m.includes("and 3 more on the bars"));
+check("...while every marker stays on the bars", count(m, 'class="sp-mark"') === 9);
+
 // ---- empty and failed ----
 check("no numbers yet, reading: it says so", api.speedHtml({ running: true }, "").includes("Reading the numbers…"));
 check("...a failure says what went wrong, escaped", api.speedHtml({ error: "cc-speed.sh <gave> no numbers" }, "").includes("cc-speed.sh &lt;gave&gt; no numbers"));
