@@ -32,6 +32,7 @@ local S = {
   { "c1", "/r/C", "fix/c1" }, { "d1", "/r/D", "fix/d1" },
 }
 local FACTS = {}
+local TRAIN_GIT = { commit = string.rep("b", 40), tree = string.rep("0", 40) }   -- 2026-12-14: the train section sets these
 local VERIFY_OUT = "@@in\n@@list\nworktree /r/A\nHEAD a\nbranch refs/heads/main\n"   -- the merged worktree is gone
 for i, s in ipairs(S) do
   local key, repo, branch = s[1], s[2], s[3]
@@ -114,6 +115,9 @@ local hs = {
     -- 2026-09-29 (unit 22): a worktree's repo identity, for the few sessions a test names
     if cmd:find("--show-toplevel --git-common-dir", 1, true) then return IDENT[cmd:match("%-C '([^']+)'") or ""] or "" end
     if cmd:find("merge-base --is-ancestor", 1, true) then return VERIFY_OUT end
+    -- 2026-12-14 (US-233): a merge train's two git reads -- the base's commit, and later its tree
+    if not cmd:find("ls-tree", 1, true) and cmd:find("rev-parse --verify -q 'refs/heads/", 1, true) then return TRAIN_GIT.commit .. "\n" end
+    if not cmd:find("ls-tree", 1, true) and cmd:find("^{tree}'", 1, true) then return TRAIN_GIT.tree .. "\n" end
     if cmd:find("diff --no-color", 1, true) then return "diff --git a/app.txt b/app.txt\n+<script>x</script>\n" end
     if cmd:find("ls-tree", 1, true) and cmd:find(".worktree-check", 1, true) then
       READS[#READS + 1] = cmd
@@ -1198,6 +1202,99 @@ do
   tick(); tick()
   check("after the merge, a capture gate runs nothing on main either", #gateTasks("deno task test") == 0)
   os.remove(MD .. "/cap1.json"); os.remove(MD .. "/cap1.captured.json"); os.remove(T .. "/status/cap1.json")
+end
+
+-- ---- merge trains (2026-12-14, US-233) ----
+-- The batch review: five CBS units each waited for the merge ahead, rebased and ran the 3.6-minute
+-- suite one after another. Units approved and ready together now form a train: stacked in Shepherd's
+-- own worktree, tested once, released in order with train-tested approvals.
+do
+  local cfg = json.decode(read(T .. "/.claude/cc-config.json"))
+  table.insert(cfg.merge.gates, { match = { project = "/r/TR/*" }, capture = "deno task test" })
+  write(T .. "/.claude/cc-config.json", json.encode(cfg))
+  EXISTS["/r/TR"] = true   -- a batch whose repo is gone stops itself
+  local TREE = string.rep("e", 40)
+  local function unit(key, sha, pid)
+    local wt = newUnit(key, "/r/TR", "feat/" .. key, sha, 790 + pid % 10, pid)
+    write(MD .. "/" .. key .. ".captured.json", json.encode({ v = 2, runs = { { command = "deno task test", top = wt,
+      head = sha, clean = true, at = now, output = "ok | 20 passed | 0 failed (3m)\n" } } }))
+    return wt
+  end
+  local function batch(id, keys)
+    local units, st = {}, {}
+    for _, k in ipairs(keys) do
+      units[#units + 1] = { type = "feat", slug = k, branch = "feat/" .. k, task = "do " .. k }
+      st[k] = { session = { id = k } }
+    end
+    write(FD .. "/" .. id .. ".json", json.encode({ v = 1, id = id, nonce = "n-" .. id, phase = "approved", repo = "/r/TR",
+      commonDir = "/r/TR/.git", driver = { session_id = "trdrv", pid = "980", name = "driver" }, title = "train batch " .. id,
+      mergeWhenGreen = true, at = now, units = units }))
+    write(FD .. "/" .. id .. ".state.json", json.encode({ grant = { approved = true, grantMerge = true, at = now }, units = st }))
+  end
+  local function trainTasks() return gateTasks("@@unit 1") end
+  local function clear(keys) for _, k in ipairs(keys) do
+    os.remove(MD .. "/" .. k .. ".json"); os.remove(MD .. "/" .. k .. ".decision"); os.remove(MD .. "/" .. k .. ".captured.json")
+    os.remove(T .. "/status/" .. k .. ".json") end end
+
+  -- 1. green: two units ready together form a train, tested once, released in order
+  unit("tr1", string.rep("1", 40), 1971); unit("tr2", string.rep("2", 40), 1972)
+  batch("btr1", { "tr1", "tr2" })
+  tick(); tick()
+  check("two units ready together on the grant form a train: one combined run starts", #trainTasks() == 1
+        and trainTasks()[1].args[3]:find(string.rep("1", 40), 1, true) ~= nil and trainTasks()[1].args[3]:find(string.rep("2", 40), 1, true) ~= nil)
+  check("...and neither unit is released while it runs", decision("tr1") == nil and decision("tr2") == nil)
+  endGate(trainTasks()[1], 0, "@@unit 1 ok\n@@unit 2 ok\n@@tree " .. TREE .. "\nok | 40 passed | 0 failed (3m)\n")
+  tick()
+  local d1 = decision("tr1")
+  check("green: the first unit is released train-tested, 1 of 2", d1 and d1.verdict == "merge" and d1.train
+        and d1.train.n == 1 and d1.train.of == 2 and d1.train.tree == TREE and d1.train.command == "deno task test")
+  check("...the second waits its turn", decision("tr2") == nil)
+  setPhase("tr1", "approved", { approvedAt = now })
+  tick()
+  setPhase("tr1", "merged", { sha = string.rep("1", 40), doneAt = now })
+  tick()
+  local d2 = decision("tr2")
+  check("...then the second, 2 of 2", d2 and d2.train and d2.train.n == 2 and d2.train.of == 2)
+  setPhase("tr2", "approved", { approvedAt = now }); tick()
+  TRAIN_GIT.tree = TREE
+  setPhase("tr2", "merged", { sha = string.rep("2", 40), doneAt = now })
+  local before = #TASKS
+  tick(); tick()
+  check("the last one landed and main holds exactly the tested code: nothing more runs", #TASKS == before
+        and alerted("holds exactly the code the train tested") == 1)
+  check("...and no unit ran a per-unit post-merge gate", #gateTasks("deno task test") == #trainTasks())
+  clear({ "tr1", "tr2" }); os.remove(FD .. "/btr1.json"); os.remove(FD .. "/btr1.state.json")
+
+  -- 2. red: the train breaks up and its units merge one at a time, with the usual steps
+  unit("tr3", string.rep("3", 40), 1973); unit("tr4", string.rep("4", 40), 1974)
+  batch("btr2", { "tr3", "tr4" })
+  tick(); tick()
+  local t2 = trainTasks()[#trainTasks()]
+  endGate(t2, 1, "@@unit 1 ok\n@@unit 2 ok\n@@tree " .. TREE .. "\nFAILED | 39 passed | 1 failed (3m)\n")
+  tick()
+  local d3 = decision("tr3")
+  check("red: the train's units merge one at a time, with the usual steps (no train)", d3 and d3.verdict == "merge" and d3.train == nil
+        and alerted("merge one at a time") >= 1)
+  clear({ "tr3", "tr4" }); os.remove(FD .. "/btr2.json"); os.remove(FD .. "/btr2.state.json")
+
+  -- 3. a unit that conflicts leaves the train; the train goes on, and the base gets checked when it isn't the tested code
+  unit("tr5", string.rep("5", 40), 1975); unit("tr6", string.rep("6", 40), 1976)
+  batch("btr3", { "tr5", "tr6" })
+  tick(); tick()
+  local t3 = trainTasks()[#trainTasks()]
+  endGate(t3, 0, "@@unit 1 conflict\n@@unit 2 ok\n@@tree " .. TREE .. "\nok | 21 passed | 0 failed\n")
+  tick()
+  local d6 = decision("tr6")
+  check("a unit that conflicts leaves the train: the rest go train-tested (1 of 1)", d6 and d6.train and d6.train.n == 1 and d6.train.of == 1)
+  check("...and the one that conflicted waits till the train is done", decision("tr5") == nil and alerted("conflicts with the train") == 1)
+  setPhase("tr6", "approved", { approvedAt = now }); tick()
+  TRAIN_GIT.tree = string.rep("f", 40)   -- something else landed on main meanwhile
+  setPhase("tr6", "merged", { sha = string.rep("6", 40), doneAt = now })
+  tick(); tick()
+  check("main isn't exactly the tested code: Shepherd runs the test command on it", alerted("isn't exactly the code the train tested") == 1
+        and #gateTasks("deno task test") > #trainTasks())
+  check("...and the unit that conflicted is released on its own, with the usual steps", decision("tr5") and decision("tr5").train == nil)
+  clear({ "tr5", "tr6" }); os.remove(FD .. "/btr3.json"); os.remove(FD .. "/btr3.state.json")
 end
 
 check("the whole flow never focused a window or pressed a key", taps == 0 and focusCalls == 0)

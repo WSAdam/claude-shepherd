@@ -4899,7 +4899,8 @@ do
   check("gate blame: the tick hands the review its verdict and prunes its runs",
         src:find("gateBlame = FX.gateBlame(r, facts, gate)", 1, true) ~= nil and src:find("FX.gateBlamePrune(reqs)", 1, true) ~= nil)
   check("gate blame: its runs go in the gate lane as `low`",
-        src:find("FX._redFirstBase, FX._gateBlameRuns }) do", 1, true) ~= nil
+        -- 2026-12-14 (US-233): a merge train's run (FX._trainRuns) shares the lane after it
+        src:find("FX._redFirstBase, FX._gateBlameRuns, FX._trainRuns }) do", 1, true) ~= nil
         and src:find("low = (slot == FX._gateBlameRuns) or nil", 1, true) ~= nil)
 end
 

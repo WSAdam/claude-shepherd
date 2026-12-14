@@ -5990,6 +5990,7 @@ FX._redFirstCleanups = {} -- scratch path -> the retained task removing a worktr
 -- 2026-10-03 (gate blame, FX.gateBlame): a red gate's own command again at the merge-base, same lane
 FX._gateBlamePlans = {}   -- gate key -> { nonce, due, mergeBase, command, baseKey, err, sig, verdict }
 FX._gateBlameRuns = {}    -- base key (repo|merge-base|command) -> lane record, shared by every unit cut there
+FX._trainRuns = {}        -- 2026-12-14 (US-233): train id -> lane record: a merge train's one run (and its check of the base)
 FX._gateBlameWant = {}    -- request nonce -> the gate key whose red gate its review shows now
 -- 2026-10-03 (the main-green check, FX.mainGreenFire): a scheduled gate on main, same lane
 FX._mainGreenRuns = {}    -- common dir -> lane record: one check per repo at a time
@@ -6030,7 +6031,8 @@ function FX.mergeGatePump()
   -- second copy of the suite running beside the gate is not
   -- 2026-10-03: gate blame (FX.gateBlame) too, as `low`: information waits behind every run that
   -- judges a merge (core.mergeGateReleases)
-  for si, slot in ipairs({ FX._mergeGates, FX._mergeGatesPost, FX._redFirstRuns, FX._redFirstBase, FX._gateBlameRuns }) do
+  -- 2026-12-14 (US-233): a merge train's one run shares the lane too
+  for si, slot in ipairs({ FX._mergeGates, FX._mergeGatesPost, FX._redFirstRuns, FX._redFirstBase, FX._gateBlameRuns, FX._trainRuns }) do
     for gkey, g in pairs(slot) do
       local rec = { key = si .. "|" .. gkey, state = g.state, commonDir = g.commonDir, at = g.at,
                     slot = slot, gkey = gkey, g = g, low = (slot == FX._gateBlameRuns) or nil }
@@ -6922,10 +6924,13 @@ function FX.stepMainGreen(list, cfg)
 end
 
 -- The answer, bound to the nonce ON DISK (never a remembered one). true + the request on success.
-function FX.writeMergeDecision(key, verdict, note)
+function FX.writeMergeDecision(key, verdict, note, train)
   local r = core.parseMergeRequest(FX.readFile(FX.MERGE_DIR .. "/" .. key .. ".json"))
   if not r or r.phase ~= "requested" then return false end
-  local body = core.json.encode({ nonce = r.nonce, verdict = verdict, note = note or "" })
+  -- 2026-12-14 (US-233): a train-tested merge carries its train (core.trainDecision); cc-merge.sh then
+  -- prints the steps without the unit's own suite runs
+  local body = core.json.encode({ nonce = r.nonce, verdict = verdict, note = note or "",
+                                  train = (verdict == "merge" and type(train) == "table") and train or nil })
   return FX.writeFileAtomic(FX.MERGE_DIR .. "/" .. key .. ".decision", body), r
 end
 
@@ -6946,7 +6951,8 @@ function FX.releaseMerge(key)
     return false
   end
   local delegated = type(FX._mergeApproved[key]) == "table" and FX._mergeApproved[key].delegated == true
-  local ok = FX.writeMergeDecision(key, "merge")
+  -- 2026-12-14 (US-233): a unit of a green train goes with its train-tested steps
+  local ok = FX.writeMergeDecision(key, "merge", nil, FX.trainDecisionFor(key))
   FX._mergeApproved[key] = nil
   if ok then
     -- 2026-12-14 (US-231): who let it through, for cc-speed.sh's merges-on-the-grant count
@@ -6958,6 +6964,175 @@ function FX.releaseMerge(key)
     FX.mergeAlert("❌ Couldn't answer the merge request for " .. r.branch)
   end
   return ok
+end
+
+-- ---- Merge trains (2026-12-14, US-233) ----
+-- The units approved and ready in one repo together form a train (core.trainForm): Shepherd stacks
+-- them on the base in its own scratch worktree and runs the repo's test command once, in the merge-
+-- gate lane (FX._trainRuns, core.trainStackCmd). Green: they are released in order with train-tested
+-- approvals (FX.trainDecisionFor), and once the last lands the base must hold exactly the tested tree
+-- -- else the command runs on the base itself. A unit that conflicts leaves the train; a red or
+-- broken train lets its units merge one at a time, as before. Nothing here blocks the tick: the run
+-- is a background task, and the two git reads are one rev-parse each.
+FX._trains = {}         -- train id -> { id, commonDir, mainRoot, base, keys, ok, command, tree, state, at }
+FX._trainMerged = {}    -- request nonce -> true: merged as a train unit (no per-unit post-merge gate)
+FX._trainNo = {}        -- request nonce -> true: left a train (it conflicted, or its train broke): merges alone
+FX._trainSeq = 0
+
+function FX.trainGit(commonDir, args)   -- one short git read, through a quoted --git-dir
+  local q = "'" .. tostring(commonDir):gsub("'", "'\\''") .. "'"
+  local out = hs.execute(core.GIT .. " --git-dir=" .. q .. " " .. args .. " 2>/dev/null") or ""
+  return out:match("^(%x+)")
+end
+
+-- The train a key is a releasing member of, and its place there.
+function FX.trainOf(key)
+  for _, t in pairs(FX._trains) do
+    for i, k in ipairs(t.ok or {}) do if k == key then return t, i end end
+  end
+  return nil
+end
+
+function FX.trainDecisionFor(key)
+  local t, i = FX.trainOf(key)
+  if not t or t.state ~= "releasing" then return nil end
+  return core.trainDecision(t, i, #t.ok)
+end
+
+-- The approvals the merge queue may see: a unit whose train is testing waits for its verdict, and a
+-- repo releasing a train merges only that train's units until it's done.
+function FX.trainQueueView()
+  local held, repoBusy, member = {}, {}, {}
+  for _, t in pairs(FX._trains) do
+    if t.state == "testing" then for _, k in ipairs(t.keys) do held[k] = true end
+    elseif t.state == "releasing" then
+      repoBusy[t.commonDir] = true
+      for _, k in ipairs(t.ok or {}) do member[k] = true end
+    end
+  end
+  local view = {}
+  for key, a in pairs(FX._mergeApproved) do
+    local r = FX._mergeReqs[key]
+    if not held[key] and not (r and repoBusy[r.commonDir] and not member[key]) then view[key] = a end
+  end
+  return view
+end
+
+-- The repo's test command for a request: a configured gate's command or capture (a repo-declared
+-- gate is left alone).
+function FX.trainCommandFor(key, cfg)
+  local g = core.mergeGateFor(cfg, FX._mergeItems[key])
+  if type(g) ~= "table" or g.repo then return nil, nil end
+  local cmd = (type(g.command) == "string" and g.command:match("%S")) and g.command or g.capture
+  if type(cmd) ~= "string" or not cmd:match("%S") then return nil, nil end
+  return cmd, tonumber(g.timeoutSeconds)
+end
+
+function FX.stepTrains(reqs, cfg)
+  if core.config(cfg, "merge.train.enabled", true) == false then FX._trains = {}; return end
+  local now = FX.now()
+  -- the trains already under way
+  for id, t in pairs(FX._trains) do
+    local g = FX._trainRuns[id]
+    if t.state == "testing" and g and (g.state == "passed" or g.state == "failed" or g.state == "timedOut" or g.state == "couldntRun") then
+      local p = core.parseTrainOutput(g.output)
+      if g.state == "passed" then
+        t.ok, t.tree = {}, p.tree
+        for i, k in ipairs(t.keys) do
+          if p.units[i] == "ok" then t.ok[#t.ok + 1] = k
+          else
+            if reqs[k] then FX._trainNo[reqs[k].nonce] = true end
+            FX.mergeAlert("🚂 " .. tostring(reqs[k] and reqs[k].branch or k) .. " conflicts with the train -- it merges on its own after")
+          end
+        end
+        if #t.ok > 0 and t.tree then
+          t.state = "releasing"
+          FX.mergeAlert("🚂 the train's combined code passed " .. t.command .. " -- merging its " .. #t.ok .. " units in order, no suite run each")
+        else t.state = "broken" end
+      else
+        t.state = "broken"
+        FX.mergeAlert("🚂 the train's combined run " .. (g.state == "couldntRun" and "couldn't run" or "failed")
+          .. " -- its " .. #t.keys .. " units merge one at a time")
+      end
+      print("[cc-dashboard] 🚂 train " .. id .. ": " .. g.state .. " -> " .. t.state)
+    elseif t.state == "releasing" then
+      local all, broke = true, false
+      for _, k in ipairs(t.ok) do
+        local r = reqs[k]
+        if not r or r.phase == "blocked" then broke = true
+        elseif r.phase == "merged" or r.phase == "merged-dirty" then FX._trainMerged[r.nonce] = true
+        else all = false end
+      end
+      if broke then
+        t.state = "broken"
+        print("[cc-dashboard] 🚂 train " .. id .. ": a unit was withdrawn or blocked -- the rest merge one at a time")
+      elseif all then
+        local tree = FX.trainGit(t.commonDir, "rev-parse " .. "'refs/heads/" .. t.base .. "^{tree}'")
+        if tree and tree == t.tree then
+          t.state = "done"
+          FX.mergeAlert("🚂 " .. #t.ok .. " units landed; " .. t.base .. " holds exactly the code the train tested")
+        else
+          t.state = "checkingBase"
+          FX.mergeGateStart(FX._trainRuns, id .. "|base", { command = t.command, timeoutSeconds = t.timeoutSeconds },
+            t.mainRoot, nil, "main", t.commonDir)
+          FX.mergeAlert("🚂 " .. t.base .. " isn't exactly the code the train tested -- running " .. t.command .. " on it")
+        end
+      end
+    elseif t.state == "checkingBase" then
+      local gb = FX._trainRuns[id .. "|base"]
+      if gb and (gb.state == "passed" or gb.state == "failed" or gb.state == "timedOut" or gb.state == "couldntRun") then
+        t.state = "done"
+        if gb.state ~= "passed" then FX.mergeAlert("⚠️ " .. t.base .. " is red after the train: " .. t.command .. " " .. gb.state) end
+      end
+    end
+  end
+  for id, t in pairs(FX._trains) do
+    if t.state == "broken" then
+      -- its units merge one at a time now: none of them joins another train (else a red train re-forms
+      -- from the same units and runs again, every tick)
+      for _, k in ipairs(t.keys) do if reqs[k] then FX._trainNo[reqs[k].nonce] = true end end
+    end
+    if t.state == "done" or t.state == "broken" then
+      FX._trains[id], FX._trainRuns[id], FX._trainRuns[id .. "|base"] = nil, nil, nil
+    end
+  end
+  -- new trains, from the units approved and ready together
+  local eligible, cmds = {}, {}
+  for key in pairs(FX._mergeApproved) do
+    local cmd, timeout = FX.trainCommandFor(key, cfg)
+    local r = reqs[key]
+    if cmd and r and not FX._trainNo[r.nonce] then eligible[key], cmds[key] = true, { cmd = cmd, timeout = timeout } end
+  end
+  local active = {}
+  for _, t in pairs(FX._trains) do active[#active + 1] = t end
+  for _, nt in ipairs(core.trainForm(reqs, FX._mergeApproved, FX._mergeSent, active, eligible)) do
+    local first = reqs[nt.keys[1]]
+    local keys, units = {}, {}
+    for _, k in ipairs(nt.keys) do
+      local r = reqs[k]
+      local f = r and r.base == first.base and FX.mergeFacts(r) or nil
+      if f and f.sha and cmds[k].cmd == cmds[nt.keys[1]].cmd then keys[#keys + 1] = k; units[#units + 1] = { sha = f.sha } end
+    end
+    local baseSha = FX.trainGit(nt.commonDir, "rev-parse --verify -q 'refs/heads/" .. first.base .. "^{commit}'")
+    if #keys >= 2 and baseSha then
+      FX._trainSeq = FX._trainSeq + 1
+      local id = "train-" .. now .. "-" .. FX._trainSeq
+      local mainRoot = core.mergeMainRoot(first)
+      local spec = { commonDir = nt.commonDir, mainRoot = mainRoot, scratch = FX._scratchDir .. "/" .. id, baseSha = baseSha,
+                     units = units, command = cmds[keys[1]].cmd }
+      local run = mainRoot and core.trainStackCmd(spec) or nil
+      if run then
+        local timeout = cmds[keys[1]].timeout or tonumber(core.config(cfg, "merge.train.timeoutSeconds", 1800)) or 1800
+        FX._trains[id] = { id = id, commonDir = nt.commonDir, mainRoot = mainRoot, base = first.base, keys = keys,
+                           command = spec.command, timeoutSeconds = timeout, state = "testing", at = now }
+        pcall(function() hs.fs.mkdir(FX._scratchDir) end)
+        FX.mergeGateStart(FX._trainRuns, id, { command = spec.command, run = run, timeoutSeconds = timeout },
+          mainRoot, nil, "train", nt.commonDir)
+        FX.mergeAlert("🚂 " .. #keys .. " units are ready together: testing their combined code once (" .. spec.command .. ")")
+        print("[cc-dashboard] 🚂 train " .. id .. ": " .. table.concat(keys, ", ") .. " on " .. first.base .. " @ " .. baseSha)
+      end
+    end
+  end
 end
 
 -- Adam clicked Merge: only for a request Shepherd itself finds ready. It starts now, or
@@ -7666,7 +7841,13 @@ function FX.annotateMerges(list, cfg, bannerOn)
       end
     end
   end
-  local q = core.mergeQueue(reqs, FX._mergeApproved, FX._mergeSent, FX.now())
+  -- 2026-12-14 (US-233): merge trains -- units approved and ready together are tested once, then
+  -- released in order; while a train tests, its units wait (FX.trainQueueView)
+  do
+    local okt, errt = pcall(FX.stepTrains, reqs, cfg)
+    if not okt then print("[cc-dashboard] ❌ merge train step failed: " .. tostring(errt)) end
+  end
+  local q = core.mergeQueue(reqs, FX.trainQueueView(), FX._mergeSent, FX.now())
   for _, d in ipairs(q.drop) do
     if d.kind == "sent" then FX._mergeSent[d.key] = nil else FX._mergeApproved[d.key] = nil end
   end
@@ -7679,7 +7860,7 @@ function FX.annotateMerges(list, cfg, bannerOn)
     end
   end
   if next(reqs) == nil then return end
-  q = core.mergeQueue(reqs, FX._mergeApproved, FX._mergeSent, FX.now())   -- after this tick's releases
+  q = core.mergeQueue(reqs, FX.trainQueueView(), FX._mergeSent, FX.now())   -- after this tick's releases
   for _, key in ipairs(order) do
     local r, it = reqs[key], items[key]
     local facts, rd, gate, crec, cid, redFirst, gateBlame
@@ -7711,7 +7892,8 @@ function FX.annotateMerges(list, cfg, bannerOn)
     if r.phase == "merged" then
       -- 2026-09-17: the same gate runs ONCE in the main checkout before the unit's tab closes,
       -- so a merge that left main red is caught here instead of by the next unit to ask.
-      gate = FX.mergeGatePost(r, cfg)
+      -- 2026-12-14 (US-233): not for a train's unit -- the train checks the base once its last lands
+      if not (FX._trainMerged[r.nonce] or FX.trainOf(key)) then gate = FX.mergeGatePost(r, cfg) end
       -- 2026-11-19: main-green's verdict comes from that gate, or one check of main is asked
       local okm, errm = pcall(FX.mainGreenAfterMerge, r, gate, cfg)
       if not okm then print("[cc-dashboard] ❌ main green after merge: " .. tostring(errm)) end
