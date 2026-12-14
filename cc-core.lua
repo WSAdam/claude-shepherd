@@ -3343,7 +3343,10 @@ do
     local units = type(spec.units) == "table" and spec.units or {}
     if #units < 1 or #units > M.TRAIN_MAX then return nil end
     for _, u in ipairs(units) do if not hex40(u.sha) then return nil end end
+    -- 2026-12-14: the scratch commits get an identity of their own -- on a machine with none configured
+    -- (GitHub CI) every cherry-pick failed; only the stacked tree matters, and the commits go with the worktree
     local GIT = M.GIT .. " -c core.hooksPath=/dev/null -c commit.gpgSign=false"
+      .. " -c user.name='Shepherd merge train' -c user.email=shepherd-train@localhost"
     local G, S, R = GIT .. " --git-dir=" .. sq(spec.commonDir), sq(spec.scratch), sq(spec.mainRoot)
     local GS = GIT .. " -C " .. S
     local cleanup = G .. " worktree remove --force " .. S .. " >/dev/null 2>&1 || " .. G .. " worktree prune >/dev/null 2>&1"

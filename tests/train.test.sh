@@ -41,7 +41,14 @@ script() {
 export ROOT
 S="$(script 'test -f .env && test -f b.txt && test -f c.txt && grep -q "by u1" a.txt && echo "ok | 3 passed | 0 failed"')"
 assert_eq "the train's script is built" "yes" "$([ -n "$S" ] && echo yes || echo no)"
-out="$(cd "$REPO" && bash -c "$S" 2>&1)"; rc=$?
+# 2026-12-14: GitHub CI (no git identity configured) failed every unit's cherry-pick -- "please tell
+# me who you are" -- so the train applied nothing. Run as a machine with no identity: an empty HOME,
+# no system config, no identity in the environment.
+NOID="$TMP/noid-home"; mkdir -p "$NOID"
+noid() { env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u EMAIL \
+  HOME="$NOID" XDG_CONFIG_HOME="$NOID/.config" GIT_CONFIG_NOSYSTEM=1 \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true "$@"; }   # never a guessed identity, as on Linux CI
+out="$(cd "$REPO" && noid bash -c "$S" 2>&1)"; rc=$?
 assert_eq "units that stack cleanly are picked on the base, in order" "yes yes" \
   "$(printf '%s' "$out" | grep -q '^@@unit 1 ok$' && echo yes || echo no) $(printf '%s' "$out" | grep -q '^@@unit 3 ok$' && echo yes || echo no)"
 assert_eq "...a unit that conflicts with them is left out, not half-applied" "yes" \
@@ -58,13 +65,13 @@ assert_eq "...and no rm -rf anywhere in it" "no" "$(printf '%s' "$S" | grep -q '
 
 # Shepherd runs a gate through the login shell ($SHELL -l -c: zsh on Adam's Mac)
 if command -v zsh >/dev/null 2>&1; then
-  outz="$(cd "$REPO" && zsh -c "$S" 2>&1)"; rcz=$?
+  outz="$(cd "$REPO" && noid zsh -c "$S" 2>&1)"; rcz=$?
   assert_eq "...the same under zsh, the shell Shepherd runs it in" "0 yes" \
     "$rcz $(printf '%s' "$outz" | grep -q '^ok | 3 passed | 0 failed$' && echo yes || echo no)"
 fi
 
 S2="$(script 'echo "FAILED | 2 passed | 1 failed"; exit 1')"
-out2="$(cd "$REPO" && bash -c "$S2" 2>&1)"; rc2=$?
+out2="$(cd "$REPO" && noid bash -c "$S2" 2>&1)"; rc2=$?
 assert_eq "a red test fails the train (its exit code), and the worktree still goes" "1 gone" \
   "$rc2 $([ -e "$SCRATCH" ] && echo there || echo gone)"
 
