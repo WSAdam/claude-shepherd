@@ -103,7 +103,10 @@ do local p = io.popen("mktemp -d 2>/dev/null"); T = p and p:read("*l"); if p the
 if not T or T == "" then check("mktemp a fixture dir", false); finish() end
 local INBOX = T .. "/.claude/cc-inbox"
 os.execute('mkdir -p "' .. T .. '/status" "' .. T .. '/.claude" "' .. T .. '/vs" "' .. T .. '/kt" "' .. T .. '/sh"')
-local NOW = os.time()
+-- 2026-12-14: the test's clock runs 5s behind the real one, as on a slow machine: GitHub CI read a
+-- waiter token written with the REAL clock (os.time() - 1) as still live against this frozen clock,
+-- once more than a second had passed. Everything here dates by NOW; a slip back to os.time() fails.
+local NOW = os.time() - 5
 local function write(path, s) local f = io.open(path, "w"); f:write(s); f:close() end
 local function readFile(path) local f = io.open(path, "rb"); if not f then return nil end local s = f:read("*a"); f:close(); return s end
 local function ls(dir)
@@ -363,7 +366,7 @@ os.execute('mkdir -p "' .. fx.REWAKE_DIR .. '"')
 local function token(key, untilAt)
   local f = io.open(fx.REWAKE_DIR .. "/" .. key, "w"); f:write("4242-1-7 " .. untilAt .. " 4242\n"); f:close()
 end
-token("solo1", os.time() + 600); token("tabA", os.time() + 600)
+token("solo1", NOW + 600); token("tabA", NOW + 600)
 quietly(function() fx.mailboxSend("solo1", "Woken, not typed.") end)
 quietly(function() fx.stepMailbox(list) end)
 quietly(beats)
@@ -384,7 +387,7 @@ for _, p in ipairs(pastes) do if p.key == "solo1" and p.text == "[shepherd] Woke
 check("a message still there past the grace is typed where Shepherd may type, as before", typedSolo)
 check("...and the shared-window card says it's waiting again", byK.tabA.mailboxWaiting == 1)
 -- a token that has run out is no waiter
-token("tabA", os.time() - 1)
+token("tabA", NOW - 1)
 quietly(function() fx.stepMailbox(list) end)
 check("a waiter whose token ran out doesn't count: the card says waiting", byK.tabA.mailboxWaiting == 1)
 
