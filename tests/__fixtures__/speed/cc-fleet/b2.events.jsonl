@@ -1,0 +1,7 @@
+{"unit":"u4","event":"tab_opened","at":1797768000,"batch":"b2","v":1}
+{"unit":"u5","event":"tab_opened","at":1797768300,"batch":"b2","v":1}
+{"unit":"u6","event":"tab_opened","at":1797768600,"batch":"b2","v":1}
+{"unit":"u4","event":"merge_requested","at":1797770400,"batch":"b2","v":1}
+{"unit":"u4","event":"merged","at":1797770520,"batch":"b2","v":1}
+{"unit":"u5","event":"merge_requested","at":1797771300,"batch":"b2","v":1}
+{"unit":"u5","event":"merged","at":1797771360,"batch":"b2","v":1}

@@ -6930,9 +6930,13 @@ function FX.releaseMerge(key)
     FX.mergeAlert("⚠️ " .. r.branch .. " is no longer ready to merge (" .. tostring(rd.problems[1]) .. ") -- it's waiting for you again")
     return false
   end
+  local delegated = type(FX._mergeApproved[key]) == "table" and FX._mergeApproved[key].delegated == true
   local ok = FX.writeMergeDecision(key, "merge")
   FX._mergeApproved[key] = nil
   if ok then
+    -- 2026-12-14 (US-231): who let it through, for cc-speed.sh's merges-on-the-grant count
+    ledgerFor(type(it) == "table" and it or { key = key }, { type = "merge_answered", by = delegated and "grant" or "adam",
+      branch = r.branch, base = r.base, worktree = r.worktree })
     FX._mergeSent[key] = { nonce = r.nonce, at = FX.now() }
     FX.mergeAlert("⇡ Merging " .. r.branch .. " into " .. r.base .. " -- the session takes it from here")
   else

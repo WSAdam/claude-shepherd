@@ -43,6 +43,12 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
 - [cc-pm.sh](../cc-pm.sh) says where a project's plan stands: each user story's stage, from the
   `TODO.md` lines that lead with its id and from the checks you have checked off in My List. It is
   read-only, and it is the one place that rule lives.
+- [cc-speed.sh](../cc-speed.sh) says how fast batch work lands, per project, before and after a
+  date: `cc-speed.sh --split 2026-12-14`. From the batch units' events and the ledger it gives the
+  build time (tab → merge request), the merge wait (the request that merged → merged), tab → merged,
+  merges on your grant against merges by your click, and how long sessions waited on you, by kind.
+  It reads only what Shepherd already records (the ledger part needs `ledger.enabled`); `--json`
+  gives the numbers.
 - [skills/pm/SKILL.md](../skills/pm/SKILL.md) is the `/pm` skill, the project manager a session
   runs: it scopes a project, writes its stories and journeys, and reports from `cc-pm.sh`. Its
   references are [skills/pm/references/interview.md](../skills/pm/references/interview.md) (the

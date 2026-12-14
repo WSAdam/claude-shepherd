@@ -1,0 +1,11 @@
+{"unit":"u1","event":"tab_opened","at":1796472000,"batch":"b1","v":1}
+{"unit":"u2","event":"tab_opened","at":1796472600,"batch":"b1","v":1}
+{"unit":"u3","event":"tab_opened","at":1796473200,"batch":"b1","v":1}
+{"unit":"u1","event":"turn_finished","at":1796474000,"batch":"b1","v":1}
+{"unit":"u1","event":"merge_requested","at":1796475000,"batch":"b1","v":1}
+{"unit":"u2","event":"merge_requested","at":1796474400,"batch":"b1","v":1}
+{"unit":"u1","event":"merged","at":1796476200,"batch":"b1","v":1}
+{"unit":"u2","event":"merge_requested","at":1796476800,"batch":"b1","v":1}
+{"unit":"u2","event":"merged","at":1796477400,"batch":"b1","v":1}
+{"unit":"u3","event":"merge_requested","at":1796479200,"batch":"b1","v":1}
+{"unit":"u3","event":"merged","at":1796482800,"batch":"b1","v":1}

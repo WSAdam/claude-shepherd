@@ -96,6 +96,7 @@ order with their words unchanged, and US-208 to US-227 add what shipped between 
 - US-228: As a **developer**, I want a full test run that already passed on this exact code (the same commit, nothing uncommitted) to count wherever that same code is tested again (on main after a fast-forward, Shepherd's post-merge gate, a deploy, the installer), so that a unit pays for its suite once instead of six times.
 - US-229: As a **developer**, I want Shepherd's own test suite to run its independent files several at a time, with the few that touch real state kept one at a time, and to print each file's time, so that a full run takes a couple of minutes instead of five to eight.
 - US-230: As a **fleet operator**, I want a repo whose gate Shepherd doesn't run itself to count the unit's own run of its test command, captured by Shepherd's hook for that exact commit, as the gate's pass, so that a batch unit there merges on my grant without my click and without a second run.
+- US-231: As a **fleet operator**, I want a before/after report per project of how long batch units take to build and to merge, how many merges went through on my grant versus my click, and how long sessions waited on me, from what Shepherd already records, so that I can tell whether a workflow change actually made the work land faster.
 
 ## Stop guards
 

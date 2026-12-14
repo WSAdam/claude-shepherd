@@ -490,8 +490,20 @@ I = items()
 check("a green gate lets the request through  (" .. tostring(I.g1.merge.line) .. ")",
       I.g1.merge.ready == true and I.g1.merge.line == "⇡ ready to merge fix/g1 → main")
 check("...and the review says Shepherd ran it", I.g1.merge.gate.state == "passed")
+-- 2026-12-14 (US-231): who let a merge through goes in the ledger, so cc-speed.sh can count merges on
+-- the grant against merges by Adam's click
+local answered = {}
+do
+  local appendWas = fx.appendLedger
+  fx.appendLedger = function(ev)
+    if type(ev) == "table" and ev.type == "merge_answered" then answered[#answered + 1] = ev end
+    return appendWas(ev)
+  end
+end
 quiet(function() fx.mergeApprove("g1") end)
 check("...so Merge goes through", decision("g1") and decision("g1").nonce == "n-g1")
+check("...and the ledger says Adam let it through", #answered == 1 and answered[1].by == "adam"
+      and answered[1].branch == "fix/g1" and answered[1].worktree == gWt)
 
 -- a batch unit's DELEGATED merge is gated exactly the same way
 EXISTS["/r/K"] = true
@@ -518,6 +530,8 @@ tick()
 endGate(gateTasks("GATE-K")[2], 0, "all green\n")
 tick()
 check("once the gate is green the batch grant merges the unit", decision("k1") and decision("k1").nonce == "n-k1")
+check("...and the ledger says the grant let it through", answered[#answered] and answered[#answered].by == "grant"
+      and answered[#answered].branch == "fix/k1")
 
 -- after the merge the same suite runs in the MAIN checkout, before the tab closes
 os.remove(MD .. "/g1.decision")
