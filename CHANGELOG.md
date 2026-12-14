@@ -4,6 +4,22 @@ Notable changes to Claude Shepherd. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this is a personal tool with no
 versioned releases, so entries are dated. Earlier history is in `git log`.
 
+## 2026-12-14 — Merge trains: units ready together are tested once
+
+- **Units ready to merge together are tested once.** A review of a five-unit Chargeback Sentinel
+  batch found 30 of its 47 minutes in the merges: each unit waited for the one ahead, then rebased
+  and ran the 3.6-minute suite on its own. Now the units approved and ready in one repo at the same
+  moment form a train: Shepherd stacks them on the base in its own scratch worktree (with the repo's
+  `.worktreeinclude` files), runs the test command once, and releases them in order with a
+  train-tested approval -- rebase and fast-forward, no suite run each. Once the last lands, the base
+  must hold exactly the tested code, or the command runs on it. A unit that conflicts merges alone
+  after; a red train falls back to one at a time. `merge.train.enabled` turns it off.
+- Fixed: a unit's test run whose output went past Claude Code's 30,000-character cut didn't count as
+  its capture gate's pass (the summary was cut off), so its merge waited for your click. The summary
+  is now read from the full output Claude Code saves.
+- Compare calls GitHub one call at a time, a second apart, and stops at the first rate-limited
+  answer; it had tripped GitHub's secondary rate limit 6 times in 5 days.
+
 ## 2026-12-11 — Faster builds: a parallel suite, one run per commit, captured gates
 
 - **The full suite runs six suites at a time.** One run dropped from 5–8 minutes to about 1:45,
