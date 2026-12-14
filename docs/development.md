@@ -47,8 +47,9 @@ panel ──► ~/.claude/cc-bridge/<pid>.in/ ──► tab bridge (VS Code exte
   date: `cc-speed.sh --split 2026-12-14`. From the batch units' events and the ledger it gives the
   build time (tab → merge request), the merge wait (the request that merged → merged), tab → merged,
   merges on your grant against merges by your click, and how long sessions waited on you, by kind.
-  It reads only what Shepherd already records (the ledger part needs `ledger.enabled`); `--json`
-  gives the numbers.
+  It leads with a total over every project, then lists the projects with batch units (`--all`:
+  every project; a worktree or subfolder session counts under its repo). It reads only what
+  Shepherd already records (the ledger part needs `ledger.enabled`); `--json` gives the numbers.
 - [skills/pm/SKILL.md](../skills/pm/SKILL.md) is the `/pm` skill, the project manager a session
   runs: it scopes a project, writes its stories and journeys, and reports from `cc-pm.sh`. Its
   references are [skills/pm/references/interview.md](../skills/pm/references/interview.md) (the

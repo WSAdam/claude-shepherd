@@ -2,7 +2,7 @@
 #
 # cc-speed.sh - how fast batch work lands, per project, before and after a date (2026-12-14, US-231).
 #
-#   cc-speed.sh [--split YYYY-MM-DD] [--days <n>] [--project <pattern>] [--json]
+#   cc-speed.sh [--split YYYY-MM-DD] [--days <n>] [--project <pattern>] [--all] [--json]
 #
 # Adam asked how to tell whether a workflow change (the parallel suite, same-code reuse, capture
 # gates) actually made the work land faster. This reads only what Shepherd already records:
@@ -17,7 +17,8 @@
 #
 # Periods: "before" is the --days (default 28) days before --split, "after" is --split to now; the
 # split is local midnight and defaults to 7 days ago. Medians and p75 are nearest-rank. A worktree
-# session counts under its repo. --project keeps the projects a shell pattern matches.
+# or subfolder session counts under its repo. It leads with an All projects total, then lists the
+# projects with batch units (--all: every project); --project keeps the ones a shell pattern matches.
 # Read-only; prints text, or the numbers with --json. Exit 2 on a bad option.
 
 set -u
@@ -25,16 +26,17 @@ set -u
 FLEET="${CC_FLEET_DIR:-$HOME/.claude/cc-fleet}"
 LEDGER="${CC_LEDGER_DIR:-$HOME/.claude/cc-ledger}"
 NOW="${CC_SPEED_NOW:-$(date +%s)}"   # test knob: the clock
-SPLIT="" DAYS=28 PROJECT="*" JSON=""
+SPLIT="" DAYS=28 PROJECT="*" JSON="" ALL=""
 
-usage() { echo "usage: cc-speed.sh [--split YYYY-MM-DD] [--days <n>] [--project <pattern>] [--json]" >&2; exit 2; }
+usage() { echo "usage: cc-speed.sh [--split YYYY-MM-DD] [--days <n>] [--project <pattern>] [--all] [--json]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --split) [ $# -ge 2 ] || usage; SPLIT="$2"; shift 2 ;;
     --days) [ $# -ge 2 ] || usage; DAYS="$2"; shift 2 ;;
     --project) [ $# -ge 2 ] || usage; PROJECT="$2"; shift 2 ;;
     --json) JSON=1; shift ;;
-    -h|--help) sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --all) ALL=1; shift ;;
+    -h|--help) sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) usage ;;
   esac
 done
@@ -74,13 +76,44 @@ records() {
   done
 }
 
-REPORT="$(records | jq -sc --argjson from "$FROM_AT" --argjson split "$SPLIT_AT" --argjson now "$NOW" --argjson days "$DAYS" '
+# The repo a recorded folder belongs to, by git where the folder still exists: a session started in a
+# repo's subfolder (`backend`) or a worktree counts under the repo (2026-12-14). A folder that's gone
+# falls back to the path rule in the report (a .claude/worktrees/<slug> counts under its repo).
+repo_of() {
+  local d="$1" c
+  [ -d "$d" ] || return 1
+  c="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  case "$c" in */.git) c="${c%/.git}" ;; *) return 1 ;; esac
+  printf '%s' "${c##*/}"
+}
+RECS="$(records)"
+ROOTS="$(printf '%s\n' "$RECS" | jq -r 'select(.k != "unit") | .cwd | select(. != "")' 2>/dev/null | sort -u \
+  | while IFS= read -r d; do r="$(repo_of "$d")" && [ -n "$r" ] && jq -nc --arg d "$d" --arg r "$r" '{($d): $r}'; done \
+  | jq -sc 'add // {}')"
+[ -n "$ROOTS" ] || ROOTS='{}'
+
+REPORT="$(printf '%s\n' "$RECS" | jq -sc --argjson from "$FROM_AT" --argjson split "$SPLIT_AT" --argjson now "$NOW" \
+    --argjson days "$DAYS" --argjson roots "$ROOTS" --arg all "$ALL" '
   def med: sort | if length == 0 then null else .[((length + 1) / 2 | floor) - 1] end;
   def p75: sort | if length == 0 then null else .[((length * 3 / 4) | ceil) - 1] end;
   def r1: if . == null then null else (. * 10 | round) / 10 end;
   def r2: if . == null then null else (. * 100 | round) / 100 end;
   def per($at): if $at >= $split and $at <= $now then "after" elif $at >= $from and $at < $split then "before" else null end;
-  def proj: if .cwd != "" then (.cwd | sub("/\\.claude/worktrees/.*$"; "") | sub("/$"; "") | split("/") | last) else .name end;
+  def proj: if .cwd != "" then ($roots[.cwd] // (.cwd | sub("/\\.claude/worktrees/.*$"; "") | sub("/$"; "") | split("/") | last))
+            else .name end;
+  # one period of units ($u) and ledger records ($l); $answered: the ledger kept merge answers then
+  def stats($u; $l; $answered; $d):
+    {units: ($u | length), open: ($u | map(select(.merged == null)) | length),
+     buildMin: ($u | map(select(.req1 != null) | (.req1 - .open) / 60) | med | r1),
+     mergeWaitMin: ($u | map(select(.merged != null and .lastReq != null) | (.merged - .lastReq) / 60)
+                    | {median: (med | r1), p75: (p75 | r1)}),
+     totalMin: ($u | map(select(.merged != null) | (.merged - .open) / 60) | med | r1),
+     merged: (if $answered then {grant: ($l | map(select(.k == "merge_answered" and .by == "grant")) | length),
+                                 click: ($l | map(select(.k == "merge_answered" and .by == "adam")) | length)} else null end),
+     waits: (reduce ("question", "approval", "merge", "batch") as $s ({};
+              .[$s] = {n: ($l | map(select(.k == "waited" and .src == $s)) | length),
+                       seconds: ($l | map(select(.k == "waited" and .src == $s) | .s) | add // 0)}))}
+    | . + {waitHoursPerDay: (([.waits[].seconds] | add) / 3600 / $d | r2)};
   ((($now - $split) / 86400) | if . < 0.01 then 0.01 else . end) as $afterDays
   | (map(select(.k == "unit")) | group_by([.p, .b, .u]) | map(
         . as $g
@@ -90,24 +123,18 @@ REPORT="$(records | jq -sc --argjson from "$FROM_AT" --argjson split "$SPLIT_AT"
             lastReq: (if $m == null then null else ([$reqs[] | select(. <= $m)] | last) end) })
       | map(select(.open != null) | . + {per: per(.open)}) | map(select(.per != null))) as $U
   | (map(select(.k != "unit")) | map(. + {p: proj, per: per(.at)}) | map(select(.per != null and .p != null and .p != ""))) as $L
+  | {before: $days, after: $afterDays} as $D
+  | (["before", "after"] | map({key: ., value: (. as $pe | $L | any(.k == "merge_answered" and .per == $pe))}) | from_entries) as $A
   | {v: 1, split: $split,
      periods: {before: {from: $from, to: $split, days: $days}, after: {from: $split, to: $now, days: ($afterDays | r1)}},
-     projects: ([$U[].p, $L[].p] | unique | map(. as $p | {project: $p} + (["before", "after"] | map(. as $pe | {key: $pe, value: (
-       ($U | map(select(.p == $p and .per == $pe))) as $u
-       | ($L | map(select(.p == $p and .per == $pe))) as $l
-       | {units: ($u | length), open: ($u | map(select(.merged == null)) | length),
-          buildMin: ($u | map(select(.req1 != null) | (.req1 - .open) / 60) | med | r1),
-          mergeWaitMin: ($u | map(select(.merged != null and .lastReq != null) | (.merged - .lastReq) / 60)
-                         | {median: (med | r1), p75: (p75 | r1)}),
-          totalMin: ($u | map(select(.merged != null) | (.merged - .open) / 60) | med | r1),
-          merged: (if ($L | map(select(.k == "merge_answered" and .per == $pe)) | length) == 0 then null
-                   else {grant: ($l | map(select(.k == "merge_answered" and .by == "grant")) | length),
-                         click: ($l | map(select(.k == "merge_answered" and .by == "adam")) | length)} end),
-          waits: (reduce ("question", "approval", "merge", "batch") as $s ({};
-                   .[$s] = {n: ($l | map(select(.k == "waited" and .src == $s)) | length),
-                            seconds: ($l | map(select(.k == "waited" and .src == $s) | .s) | add // 0)}))}
-       | . + {waitHoursPerDay: (([.waits[].seconds] | add) / 3600 / (if $pe == "before" then $days else $afterDays end) | r2)}
-     )}) | from_entries)))}')" || { echo "❌ couldn't read the records" >&2; exit 1; }
+     all: (["before", "after"] | map(. as $pe | {key: $pe, value:
+            stats($U | map(select(.per == $pe)); $L | map(select(.per == $pe)); $A[$pe]; $D[$pe])}) | from_entries),
+     projects: ([$U[].p, $L[].p] | unique | map(. as $p | {project: $p} + (["before", "after"] | map(. as $pe | {key: $pe, value:
+            stats($U | map(select(.p == $p and .per == $pe)); $L | map(select(.p == $p and .per == $pe)); $A[$pe]; $D[$pe])})
+            | from_entries))
+       # by default only the projects with batch units; --all lists every one
+       | map(select($all != "" or (.before.units + .after.units) > 0)))}')" \
+  || { echo "❌ couldn't read the records" >&2; exit 1; }
 
 # --project: a shell pattern over the project names
 KEEP="[]"
@@ -115,9 +142,9 @@ while IFS= read -r name; do
   [ -n "$name" ] || continue
   # shellcheck disable=SC2254
   case "$name" in $PROJECT) KEEP="$(printf '%s' "$KEEP" | jq -c --arg n "$name" '. + [$n]')" ;; esac
-done <<EOF
+done <<EOF2
 $(printf '%s' "$REPORT" | jq -r '.projects[].project')
-EOF
+EOF2
 REPORT="$(printf '%s' "$REPORT" | jq -c --argjson keep "$KEEP" '.projects |= map(select(.project as $p | $keep | index($p)))')"
 
 if [ -n "$JSON" ]; then printf '%s\n' "$REPORT"; exit 0; fi
@@ -129,9 +156,8 @@ printf '%s' "$REPORT" | jq -r --arg before "$BEFORE" --arg after "$AFTER" '
   def mins: if . == null then "—" else "\(.) min" end;
   def w: if .n == 0 then "0" else "\(.n) · \((.seconds / 360 | round) / 10) h" end;
   def row($label; $b; $a): "  " + ($label | pad(40)) + ($b | pad(18)) + $a;
-  "⏱ Speed report -- before: \($before) · after: \($after)",
-  (if (.projects | length) == 0 then "", "Nothing recorded in this window: no batch units and no waits in the ledger." else empty end),
-  (.projects[] | . as $p
+  def block:
+    . as $p
     | "", ($p.project | pad(42)) + ("before" | pad(18)) + "after",
       row("batch units (still open)"; "\($p.before.units)" + (if $p.before.open > 0 then " (\($p.before.open))" else "" end);
                                        "\($p.after.units)" + (if $p.after.open > 0 then " (\($p.after.open))" else "" end)),
@@ -146,4 +172,8 @@ printf '%s' "$REPORT" | jq -r --arg before "$BEFORE" --arg after "$AFTER" '
       row("waits on you: approvals"; $p.before.waits.approval | w; $p.after.waits.approval | w),
       row("waits on you: merge clicks"; $p.before.waits.merge | w; $p.after.waits.merge | w),
       row("waits on you: batch proposals"; $p.before.waits.batch | w; $p.after.waits.batch | w),
-      row("waits on you, hours per day"; "\($p.before.waitHoursPerDay) h"; "\($p.after.waitHoursPerDay) h"))'
+      row("waits on you, hours per day"; "\($p.before.waitHoursPerDay) h"; "\($p.after.waitHoursPerDay) h");
+  "⏱ Speed report -- before: \($before) · after: \($after)",
+  (if (.all.before.units + .all.after.units) == 0 and ([.all[].waits[].n] | add) == 0
+   then "", "Nothing recorded in this window: no batch units and no waits in the ledger."
+   else ({project: "All projects"} + .all | block), (.projects[] | block) end)'

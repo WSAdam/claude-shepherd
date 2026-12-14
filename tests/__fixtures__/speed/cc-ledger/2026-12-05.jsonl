@@ -4,3 +4,4 @@
 {"type":"waited","source":"merge","seconds":1200,"ts":1796476200,"cwd":"/r/Proj A/.claude/worktrees/u1","name":"u1"}
 {"type":"waited","source":"question","seconds":900,"ts":1796473000,"cwd":"/r/Other","name":"Other"}
 {"type":"waited","source":"question","seconds":99,"ts":1790000000,"cwd":"/r/Proj A","name":"Proj A"}
+{"type":"waited","source":"approval","seconds":3600,"ts":1796474000,"cwd":"/r/Quiet","name":"Quiet"}

@@ -63,4 +63,28 @@ assert_eq "nothing recorded: it says so" "yes" \
   "$(CC_FLEET_DIR="$E/f" CC_LEDGER_DIR="$E/l" bash "$SP" --split 2026-12-14 2>/dev/null | grep -qF 'Nothing recorded' && echo yes || echo no)"
 rm -rf "$E"
 
+# ---- only the projects with batch units, after a total over every project (2026-12-14) ----
+# 2026-12-14: the first live run listed 15 projects, most with a wait or two and no batch work, and
+# the batch projects drowned in them
+assert_eq "by default a project with no batch units (Quiet) isn't listed" '["Other","Proj A"]' "$(q '[.projects[].project]')"
+assert_eq "...--all lists it" '["Other","Proj A","Quiet"]' \
+  "$(bash "$SP" --split 2026-12-14 --all --json 2>/dev/null | jq -c '[.projects[].project]')"
+assert_eq "...and its waits still count in the All projects total" \
+  '{"question":{"n":2,"seconds":1500},"approval":{"n":2,"seconds":3900},"merge":{"n":1,"seconds":1200},"batch":{"n":0,"seconds":0}}' \
+  "$(q '.all.before.waits')"
+assert_eq "...with merges on the grant / by click summed too" '{"grant":1,"click":1}' "$(q '.all.after.merged')"
+assert_eq "...and the text leads with it" "All projects" \
+  "$(bash "$SP" --split 2026-12-14 2>/dev/null | grep -m1 -oE '^(All projects|Other|Proj A)')"
+
+# ---- a session started in a repo's subfolder counts under the repo (2026-12-14) ----
+# 2026-12-14: the live run listed `backend`, `frontend` and `cypress` -- sessions started in a repo's
+# subfolder -- as projects of their own
+R="$(mktemp_dir)"
+git init -q -b main "$R/My Repo" && mkdir -p "$R/My Repo/backend" "$R/fleet" "$R/ledger"
+printf '{"type":"waited","source":"question","seconds":60,"ts":1797768000,"cwd":"%s","name":"backend"}\n' "$R/My Repo/backend" \
+  > "$R/ledger/2026-12-20.jsonl"
+assert_eq "a subfolder session's wait counts under its repo" '["My Repo"]' \
+  "$(CC_FLEET_DIR="$R/fleet" CC_LEDGER_DIR="$R/ledger" bash "$SP" --split 2026-12-14 --all --json 2>/dev/null | jq -c '[.projects[].project]')"
+rm -rf "$R"
+
 finish
