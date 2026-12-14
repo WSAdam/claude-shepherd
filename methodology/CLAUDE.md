@@ -63,7 +63,9 @@ parallel.
      red, checker fail, merged, blocked, session ended). After each wake, act on them and run it
      again with the `--after` it printed. Exit 5 = the batch stopped; 6 = Shepherd is down. Never
      poll `ListAgents`. Answer their questions; never ask a unit to do something its own
-     permissions would refuse, and never approve its merges yourself.
+     permissions would refuse, and never approve its merges yourself. Never hold a finished unit
+     for a "merge now" from you: each asks to merge as soon as it's done, and Shepherd takes one
+     merge per repo at a time and tests units ready together once as a merge train (2026-12-14).
   5. When every unit has merged or blocked: `~/.claude/cc-fleet.sh stop --batch <id>`, then
      summarise what landed and what didn't.
 - **Finish — ask Shepherd, then merge.** When the unit is done (full suite green, everything

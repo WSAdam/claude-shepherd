@@ -8760,6 +8760,11 @@ do
         msg:find('EnterWorktree with name "alpha"', 1, true) and msg:find("git branch -m feat/alpha", 1, true))
   check("unit message: carries the task, the finish protocol and who to report to",
         msg:find("Add alpha.", 1, true) and msg:find("cc-merge.sh request", 1, true) and msg:find("repo-drv", 1, true))
+  -- 2026-12-14 (ticket from ChargebackSentinel): units finished and then waited for the driver's
+  -- "merge now", one at a time -- the driver's turn latency sat between every merge, and two units'
+  -- sessions ended while waiting. Shepherd's queue serialises merges itself.
+  check("unit message: asks to merge as soon as it's done, without waiting for the driver or for main to move",
+        msg:find("as soon as", 1, true) and msg:find("don't wait for", 1, true) and msg:find("merge train", 1, true))
 
   local state = { units = { alpha = { session = { id = "s-a1", name = "main-a1" } } } }
   check("delegated merge: the unit's own session on its own branch",

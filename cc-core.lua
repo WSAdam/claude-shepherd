@@ -6520,6 +6520,10 @@ function M.fleetUnitMessage(batch, unit, lease)
     .. "When the unit is done (suite green, everything committed), finish it with the ready-to-merge "
     .. "protocol in the global CLAUDE.md: ExitWorktree (keep) first, then from the main checkout run "
     .. "~/.claude/cc-merge.sh request --worktree <the worktree's path> ... in the background, and follow its answer. "
+    -- 2026-12-14 (ticket from ChargebackSentinel): units waited for the driver's "merge now", one at a time
+    .. "Ask as soon as the unit is done -- don't wait for a go-ahead from " .. who .. " or for main to move: "
+    .. "Shepherd takes one merge per repo at a time in the order asked, units ready together go as a merge train "
+    .. "(tested once), and you rebase onto main when your merge's turn comes. "
     .. "Report to " .. who .. " with SendMessage when you've asked for the merge, and again when it has merged or blocked."
 end
 
@@ -7290,7 +7294,10 @@ function M.mainMovedMessage(r, files)
   local more = (#list > M.MAIN_MOVED_SHOW_FILES) and (" and " .. (#list - M.MAIN_MOVED_SHOW_FILES) .. " more") or ""
   local base = clean(r.base or "main")
   return base .. " moved to " .. clean(r.sha):sub(1, 7) .. " (" .. clean(r.branch or "a merge") .. "), touching "
-    .. table.concat(shown, ", ") .. more .. ": rebase onto " .. base .. " before you ask to merge"
+    -- 2026-12-14 (ticket from ChargebackSentinel): "rebase before you ask" had units wait for main to
+    -- move and re-run their suite before asking; the rebase happens when the merge's turn comes
+    .. table.concat(shown, ", ") .. more .. ": no need to wait or rebase now -- ask to merge when you're done; you rebase onto "
+    .. base .. " when your merge's turn comes"
 end
 
 -- ---- Scheduled-tasks lock (2026-09-29, build program unit 39) ----------------------------

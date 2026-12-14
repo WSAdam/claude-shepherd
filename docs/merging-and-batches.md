@@ -852,8 +852,11 @@ when the radar's files for its worktree (committed, uncommitted or new) overlap 
 brought into main, from main's tip just before the merge to the merged commit. It gets one note in
 its [mailbox](automation.md#session-mailbox):
 
-> [shepherd] main moved to 3f2a91c (feat/api-client), touching app.lua, cc-core.lua: rebase onto
-> main before you ask to merge
+> [shepherd] main moved to 3f2a91c (feat/api-client), touching app.lua, cc-core.lua: no need to
+> wait or rebase now -- ask to merge when you're done; you rebase onto main when your merge's turn comes
+
+(Until 2026-12-14 it said "rebase onto main before you ask to merge", and units waited for main to
+move and re-ran their suite before asking; now the rebase happens when the merge's turn comes.)
 
 - **Who:** live local sessions in a linked worktree of the same repo. The main checkout, the
   merged session itself, remote sessions and worktrees that share no file with the merge get

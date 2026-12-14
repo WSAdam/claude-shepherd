@@ -86,15 +86,18 @@ eq("targets: no verify files: the radar's entry for the merged worktree stands i
 eq("targets: no scan: nobody (overlap can't be told)", #core.mainMovedTargets(list, r, merged, nil), 0)
 eq("targets: one session per key, even listed twice", #core.mainMovedTargets({ list[2], list[2] }, r, merged, scan), 1)
 
+-- 2026-12-14 requirement change (ticket from ChargebackSentinel): "rebase onto main before you ask to
+-- merge" had units wait for main to move and re-run their suite before asking; a unit now asks when
+-- it's done, and rebases when its merge's turn comes (the approved steps, or a merge train)
 eq("message: names the new tip, the unit and the shared files",
    core.mainMovedMessage(r, { "README.md", "app.lua" }),
-   "main moved to abcdef1 (feat/a), touching README.md, app.lua: rebase onto main before you ask to merge")
+   "main moved to abcdef1 (feat/a), touching README.md, app.lua: no need to wait or rebase now -- ask to merge when you're done; you rebase onto main when your merge's turn comes")
 eq("message: more than three files are capped",
    core.mainMovedMessage(r, { "a", "b", "c", "d", "e" }),
-   "main moved to abcdef1 (feat/a), touching a, b, c and 2 more: rebase onto main before you ask to merge")
+   "main moved to abcdef1 (feat/a), touching a, b, c and 2 more: no need to wait or rebase now -- ask to merge when you're done; you rebase onto main when your merge's turn comes")
 eq("message: another base is named as it is",
    core.mainMovedMessage({ sha = SHA, branch = "fix/x", base = "develop" }, { "a" }),
-   "develop moved to abcdef1 (fix/x), touching a: rebase onto develop before you ask to merge")
+   "develop moved to abcdef1 (fix/x), touching a: no need to wait or rebase now -- ask to merge when you're done; you rebase onto develop when your merge's turn comes")
 local odd = core.mainMovedMessage(r, { "evil\nname.lua" })
 check("message: a file name can't break the message into lines", not odd:find("\n", 1, true))
 check("message: it is never a slash command", not core.mailboxSlash(core.mainMovedMessage(r, { "/etc" })))
@@ -354,7 +357,7 @@ quietly(function() fx.stepMainMoved(tiles) end)
 local mb, md = msgs("sibB"), msgs("sibD")
 eq("the idle sibling that shares files gets one message", #mb, 1)
 eq("...its text", mb[1] and mb[1].text,
-   "[shepherd] main moved to abcdef1 (feat/a), touching README.md, app.lua: rebase onto main before you ask to merge")
+   "[shepherd] main moved to abcdef1 (feat/a), touching README.md, app.lua: no need to wait or rebase now -- ask to merge when you're done; you rebase onto main when your merge's turn comes")
 check("...turn-end only, kind main-moved", mb[1] and mb[1].turnEndOnly == true and mb[1].kind == "main-moved")
 eq("the working sibling that shares a file gets one too", #md, 1)
 check("the sibling that shares nothing, the main checkout and the merged session get none",
