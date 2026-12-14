@@ -155,9 +155,14 @@ if type(PANEL_CB) ~= "function" or type(fx.stepCompare) ~= "function" then finis
 local A, B, C, D = string.rep("a", 40), string.rep("b", 40), string.rep("c", 40), string.rep("d", 40)
 local asked = {}
 local BIG = false   -- 2026-11-03: from section 7b on, WSAdam also owns a fork with a busy upstream
+local LIMITED, LIMIT_HIT = false, nil   -- 2026-12-14: section 7c's search calls meet GitHub's secondary rate limit
 local function ghAnswer(args)
   local cmd = table.concat(args, " ")
   asked[#asked + 1] = cmd
+  if LIMITED and cmd:find("search/commits", 1, true) then
+    LIMIT_HIT = LIMIT_HIT or #asked
+    return 1, "", "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
+  end
   if cmd == "api user -q .login" then return 0, "WSAdam\n", "" end
   if cmd:find("user/repos?", 1, true) or cmd:find("/repos?type=owner", 1, true) then
     return 0, (BIG and cmd:find("api user/repos?", 1, true)) and "WSAdam/pilot 2026-10-27T12:00:00Z\n" or "", ""
@@ -203,7 +208,16 @@ local function drain()   -- answer every running gh task until none is left (and
   for _ = 1, 500 do
     local t
     for _, x in ipairs(ghTasks()) do if x.running and not x.stuck then t = x; break end end
-    if not t then return end
+    -- 2026-12-14: Compare waits COMPARE_GAP_SECONDS between calls; the tick launches the next one, so the
+    -- clock moves on and the tick runs while the check still has calls queued
+    if not t then
+      local R = fx._compare.run
+      if not (R and #R.queue > 0 and R.inflight == 0) then return end
+      NOW = NOW + (core.COMPARE_GAP_SECONDS or 1)
+      tick()
+      for _, x in ipairs(ghTasks()) do if x.running and not x.stuck then t = x; break end end
+      if not t then return end
+    end
     maxRunning = math.max(maxRunning, running())
     local code, out, errText = ghAnswer(t.args)
     if t.outFile then
@@ -270,7 +284,9 @@ check("adding a list saves the good names (not you)", b2 and #b2.users == 1 and 
 check("...names the one it refused", b2 and type(b2.rejected) == "table" and b2.rejected[1] == "bad name")
 check("...and checks GitHub right away", #ghTasks() > before)
 drain()
-check("never more than 4 gh calls at once  (" .. maxRunning .. ")", maxRunning >= 1 and maxRunning <= 4)
+-- 2026-12-14 requirement change (Adam: "calm it down"): 4 calls at once tripped GitHub's secondary rate
+-- limit 6 times in 5 days; one at a time now
+check("one gh call at a time  (" .. maxRunning .. ")", maxRunning == 1)
 local b3 = lastBoard()
 local jon = b3 and rowOf(b3.weeks.this, "jonkopp17")
 check("their week is on the board: 2 commits, lockfiles skipped  (" .. tostring(jon and (jon.commits .. " +" .. jon.add .. " -" .. jon.del)) .. ")",
@@ -343,6 +359,46 @@ check("...the check finishes clean, nothing timed out  (" .. tostring(bb and bb.
       bb and bb.running == false and bb.error == nil)
 check("...and the other author's 1236 commits aren't yours", (read(STORE) or ""):find(string.format("%040x", 7), 1, true) == nil)
 BIG = false
+
+-- 7c. GitHub's rate limit ends the check (2026-12-14, Adam: "calm it down"): Compare tripped GitHub's
+-- secondary rate limit 6 times in 5 days, and after the first limited answer it went on firing every call
+-- still queued, each one into the limit -- what GitHub warns can get an integration banned.
+local function answerOne()   -- answer one running gh call, with no time passing
+  for _, x in ipairs(ghTasks()) do
+    if x.running and not x.stuck and x.outFile then
+      local code, out, errText = ghAnswer(x.args)
+      x.running = false
+      shellcmd.write(x.outFile, out); shellcmd.write(x.errFile, errText)
+      quiet(function() x.cb(code, "", "") end)
+      return true
+    end
+  end
+  return false
+end
+LIMITED, LIMIT_HIT = true, nil
+js = {}
+post({ a = "compare-refresh" })
+drain()
+check("a rate-limited answer ends the check: no gh call after it  (" .. tostring(LIMIT_HIT and (#asked - LIMIT_HIT)) .. ")",
+      LIMIT_HIT ~= nil and #asked == LIMIT_HIT)
+local bl = lastBoard()
+check("...the tab says why  (" .. tostring(bl and bl.error) .. ")",
+      bl and bl.running == false and tostring(bl.error):find("rate limit", 1, true) ~= nil)
+LIMITED = false
+
+-- 7d. a pause between calls: the next one starts only once COMPARE_GAP_SECONDS have passed
+js = {}
+post({ a = "compare-refresh" })
+check("a check starts with one call", running() == 1)
+answerOne()
+local R7 = fx._compare.run
+check("...answered, the next waits: nothing runs in the same second", running() == 0 and R7 and #R7.queue > 0)
+tick()
+check("...not even when the tick comes by", running() == 0)
+NOW = NOW + core.COMPARE_GAP_SECONDS
+tick()
+check("...and starts once the pause has passed", running() == 1)
+drain()
 
 -- 8. no gh: the tab says so, and nothing runs
 fx._compare.gh = false

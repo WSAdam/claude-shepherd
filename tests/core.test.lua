@@ -16432,6 +16432,19 @@ do
   check("...while playwright install isn't", core.bashIsTest("npx playwright install chromium") == false)
 end
 
+-- ---- Compare calls GitHub one at a time, spaced, and stops at a rate limit (2026-12-14) ----
+do
+  -- Adam: "calm it down" -- 4 calls at once tripped GitHub's secondary rate limit 6 times in 5 days
+  check("Compare runs one gh call at a time", core.COMPARE_PARALLEL == 1)
+  check("...the next only once the pause has passed",
+        core.compareLaunchDue(nil, 100) == true and core.compareLaunchDue(100, 100) == false
+        and core.compareLaunchDue(100, 100 + core.COMPARE_GAP_SECONDS) == true)
+  check("a secondary rate limit reads as one",
+        core.compareRateLimited("gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again."))
+  check("...so does the primary one", core.compareRateLimited("gh: API rate limit exceeded for user ID 1. (HTTP 403)"))
+  check("...but a 404 doesn't", not core.compareRateLimited("gh: Not Found (HTTP 404)") and not core.compareRateLimited(nil))
+end
+
 -- ---- the Speed tab (2026-12-14, US-232) ----
 do
   -- Adam: "a feature for tracking efficiencies in a new tab next to compare". The tab reads

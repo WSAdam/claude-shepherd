@@ -7281,7 +7281,8 @@ end
 function FX.comparePump()
   local R = FX._compare.run
   if not R then return end
-  while R.inflight < core.COMPARE_PARALLEL and #R.queue > 0 do
+  -- 2026-12-14: one at a time, a pause between them (core.compareLaunchDue); the tick pumps again
+  while R.inflight < core.COMPARE_PARALLEL and #R.queue > 0 and core.compareLaunchDue(R.lastLaunchAt, FX.now()) do
     local job = table.remove(R.queue, 1)
     local args = core.compareArgs(job, R.win)
     if args then FX.compareLaunch(R, job, args) else R.done = R.done + 1 end
@@ -7302,6 +7303,12 @@ function FX.compareLaunch(R, job, args)
       for _, j in ipairs(follow or {}) do R.queue[#R.queue + 1] = j end
       R.total = R.total + #(follow or {})
     else print("[cc-dashboard] ❌ compare: " .. tostring(follow)) end
+    -- 2026-12-14: GitHub's rate limit ends the check -- every call still queued would only meet the
+    -- limit again; the failed check tries again in an hour
+    if tonumber(code) ~= 0 and core.compareRateLimited(errText) and #R.queue > 0 then
+      print("[cc-dashboard] ⚠️ compare: GitHub's rate limit -- " .. #R.queue .. " calls left for the next check")
+      R.done, R.queue = R.done + #R.queue, {}
+    end
     if FX.now() - (FX._compare.pushedAt or 0) >= 2 then FX.comparePush() end
     FX.comparePump()
   end
@@ -7315,6 +7322,7 @@ function FX.compareLaunch(R, job, args)
     entry.task = t
     R.tasks[entry] = true
     R.inflight = R.inflight + 1
+    R.lastLaunchAt = FX.now()
   else
     R.done = R.done + 1
     FX.compareState().error = "couldn't start gh"
@@ -7350,6 +7358,8 @@ function FX.stepCompare()
       print("[cc-dashboard] ⚠️ compare: a gh call ran past " .. core.COMPARE_TASK_TIMEOUT .. "s; ended it")
       entry.settle(124, "", "timed out")
     end
+    -- 2026-12-14: the next call, once its pause has passed (core.compareLaunchDue)
+    if FX._compare.run == R then FX.comparePump() end
     return
   end
   FX.compareState()

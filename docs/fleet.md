@@ -296,8 +296,9 @@ counts commits in every repo that login can read, public or private:
   the 29 days before, with a thin bar per day).
 
 Nothing calls GitHub until you first open the tab. After that, Shepherd checks once a day in the
-background (a few `gh` calls at a time, never blocking the panel), again on **Refresh**, and at once
-when the list changes. A check that fails says why on the tab and tries again an hour later.
+background (one `gh` call at a time, a second apart, never blocking the panel), again on **Refresh**,
+and at once when the list changes. A check that fails says why on the tab and tries again an hour
+later; if GitHub answers with its rate limit, the check stops there instead of sending the rest.
 Everything lives in `~/.claude/cc-compare.json`.
 
 ### Speed tab

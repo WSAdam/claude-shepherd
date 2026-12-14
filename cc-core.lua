@@ -22511,7 +22511,20 @@ do
   M.COMPARE_MAX_USERS = 5
   M.COMPARE_RETRY_SECONDS = 3600   -- a check that failed tries again after this, never every tick
   M.COMPARE_TASK_TIMEOUT = 120     -- a gh call still going after this is ended (FX.stepCompare)
-  M.COMPARE_PARALLEL = 4           -- gh calls at once
+  -- 2026-12-14 (Adam: "calm it down"): 4 at once tripped GitHub's secondary rate limit 6 times in 5
+  -- days. One at a time, a pause between them (GitHub's advice for a client: serial requests, spaced),
+  -- and the first rate-limited answer ends the check -- the failed check waits COMPARE_RETRY_SECONDS.
+  M.COMPARE_PARALLEL = 1           -- gh calls at once
+  M.COMPARE_GAP_SECONDS = 1        -- between one call's start and the next's
+  -- Did GitHub answer with a rate limit (secondary or primary)?
+  function M.compareRateLimited(errText)
+    return type(errText) == "string" and errText:lower():find("rate limit", 1, true) ~= nil
+  end
+  -- May the next call start? Not until the pause since the last one has passed.
+  function M.compareLaunchDue(lastAt, now)
+    lastAt = tonumber(lastAt)
+    return lastAt == nil or (tonumber(now) or 0) - lastAt >= M.COMPARE_GAP_SECONDS
+  end
   local WEEK = 7 * 86400
   local LIST_Q = '.[] | "\\(.sha) \\(.commit.author.date) \\(.author.login // \"\")"'
   local REPOS_Q = '.[] | "\\(.full_name) \\(.pushed_at)"'
