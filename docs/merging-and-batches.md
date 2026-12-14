@@ -233,7 +233,30 @@ A repo whose suite is too slow to run a second time can take the unit's own run 
 - With no such run yet there is no gate: **Merge** works as always, and a batch's grant waits for
   your click, as it would without a gate. Nothing runs after the merge either.
 - The summary line has to reach the command's output. A run whose output went only to a file
-  (`> out.txt` with nothing printed) shows no tests and doesn't count.
+  (`> out.txt` with nothing printed) shows no tests and doesn't count. An output longer than Claude
+  Code keeps (30,000 characters) is fine: its summary is read from the full copy Claude Code saves.
+
+#### A merge train: units ready together are tested once
+
+Merging one unit at a time costs each later unit a rebase and a full suite run of its own, one after
+another (a review of a five-unit batch on 2026-12-14 found 30 of its 47 minutes there). When two or
+more units of a repo are approved and ready to merge at the same moment -- on a batch grant or by
+your clicks -- and the repo has a test command (a `merge.gates` entry's `command` or `capture`), they
+form a **train** (at most 5, in the order they were approved):
+
+- Shepherd stacks them on the base in its own scratch worktree (`~/.claude/cc-scratch/train-…`, made
+  with `git worktree add`, with the repo's `.worktreeinclude` files such as `.env` copied in), each
+  unit's commits on top of the one before, and runs the test command **once** on that combined code,
+  in the background and in the repo's one gate lane. It removes the worktree with `git worktree
+  remove`, never `rm -rf`.
+- Green: the units are released in order, each told `MERGE APPROVED (train-tested)` -- rebase and
+  fast-forward, with no suite run of its own. Once the last one lands, Shepherd compares the base with
+  the code the train tested, and runs the test command on the base when they differ.
+- A unit whose changes conflict with the ones ahead of it leaves the train and merges on its own after
+  it. A red train, or one whose run couldn't start, breaks up: its units merge one at a time as before,
+  and none of them joins another train.
+- `"merge": { "train": { "enabled": false } }` turns trains off; `merge.train.timeoutSeconds` caps the
+  run (default: the gate's own timeout, else 1800).
 
 #### The red-first proof: do the new tests fail without the fix?
 

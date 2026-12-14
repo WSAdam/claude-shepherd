@@ -82,6 +82,10 @@ parallel.
     (never forced), and Shepherd closes the tab if it opened it for the unit (a batch unit or a
     New worktree tab; a main chat that did the unit itself stays open). If the tests can't settle a conflict or the
     suite stays red: `~/.claude/cc-merge.sh done --result blocked --note "<why>"` and stop.
+  - `MERGE APPROVED (train-tested)` → the same steps with **no suite run** of your own: Shepherd
+    stacked the units ready together on main, ran the test command once on that combined code, and
+    checks main holds exactly it after the last unit lands (2026-12-14). A rebase conflict means the
+    tested code isn't what lands: `done --result blocked` and stop.
   - `NOT YET: <note>` → `EnterWorktree` with its path, act on the note, then leave and ask again.
   - A refusal → fix what it names. Shepherd not running (exit 6) → ask me in chat, then finish
     by hand: green → rebase on main → green → `ExitWorktree`, `git merge --ff-only` → green on
