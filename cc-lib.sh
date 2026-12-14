@@ -2775,7 +2775,7 @@ cc_todo_before() { # $1 key, $2 hook input, $3 cwd
 # in, its commit and whether nothing was uncommitted or untracked. core.capturedGate decides. Costs
 # nothing for most commands: the config is read only when the command mentions "test" at all.
 cc_capture_test_run() { # $1 key, $2 hook input, $3 cwd
-  local key="$1" input="$2" cwd="$3" cmd caps cap hit="" top head clean tmp tree="" idx tidx prev old
+  local key="$1" input="$2" cwd="$3" cmd caps cap hit="" top head clean tmp tree="" idx tidx prev old saved full=""
   case "$key" in ''|.|..|*/*) return 0 ;; esac
   cc_have_jq || return 0
   cmd="$(cc_get "$input" '.tool_input.command')"
@@ -2808,6 +2808,15 @@ EOF
       rm -f "$tidx" "$tidx.lock"
     }
   fi
+  # 2026-12-14: Claude Code cuts a long result to its first 30,000 characters and saves the whole of it
+  # (tool_response.persistedOutputPath). The summary is at the end, so its tail is read from that file --
+  # only Claude Code's own tool-results file, never a path elsewhere, a symlink or one with "..".
+  saved="$(cc_get "$input" '.tool_response.persistedOutputPath')"
+  case "$saved" in
+    *..*) ;;
+    "$HOME"/.claude/projects/*/tool-results/*)
+      if [ -f "$saved" ] && [ ! -L "$saved" ]; then full="$(tail -c 4000 "$saved" 2>/dev/null)"; fi ;;
+  esac
   mkdir -p "$CC_MERGE_DIR" 2>/dev/null || return 0
   # 2026-12-14: the session's last runs, not just one -- a later command that only mentions the capture
   # (a merge request's --tests text) can't push the real run out; core.capturedGate picks the run
@@ -2816,9 +2825,9 @@ EOF
   [ -n "$old" ] || old='[]'
   tmp="$CC_MERGE_DIR/$key.captured.json.tmp.$$"
   if printf '%s' "$input" | jq -c --arg top "$top" --arg head "$head" --argjson clean "$clean" --arg tree "$tree" \
-       --argjson at "$(cc_now)" --argjson old "$old" \
+       --argjson at "$(cc_now)" --argjson old "$old" --arg full "$full" \
        '{v:2, runs: (($old + [{command:(.tool_input.command // ""), top:$top, head:$head, clean:$clean, tree:$tree, at:$at,
-         output:(((.tool_response.stdout // "") + "\n" + (.tool_response.stderr // "")) | .[-4000:])}]) | .[-8:])}' > "$tmp" 2>/dev/null; then
+         output:((if $full != "" then $full else ((.tool_response.stdout // "") + "\n" + (.tool_response.stderr // "")) end) | .[-4000:])}]) | .[-8:])}' > "$tmp" 2>/dev/null; then
     mv "$tmp" "$CC_MERGE_DIR/$key.captured.json" 2>/dev/null || rm -f "$tmp"
   else
     rm -f "$tmp"

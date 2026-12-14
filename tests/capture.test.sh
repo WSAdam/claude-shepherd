@@ -81,6 +81,35 @@ assert_eq "...and records the code it tested: the commit made of those changes h
 post t2 Bash "deno task test" "ok | 12 passed | 0 failed"
 assert_eq "a run on a clean tree records its commit's code" "$(git -C "$REPO" rev-parse 'HEAD^{tree}')" "$(cap t2 | jq -r .tree)"
 
+# ---- an output past Claude Code's cut (2026-12-14) ----
+# 2026-12-14: a Chargeback Sentinel unit ran `deno task test 2>&1 > log; ...; grep passed log` -- Deno's
+# progress lines (stderr) made the result 53.5KB, Claude Code kept the first 30,000 characters in stdout
+# and saved the whole of it to a file (persistedOutputPath). The capture read the cut stdout's tail:
+# "Check ..." lines, no summary, so the merge waited for Adam's click.
+FAKEHOME="$TMP/home"; PERSIST="$FAKEHOME/.claude/projects/-r-CBS/s1/tool-results/b1.txt"
+mkdir -p "$(dirname "$PERSIST")" "$TMP/elsewhere"
+checks="$(for i in $(seq 1 700); do printf 'Check lib/module-%04d.test.ts\n' "$i"; done)"
+printf '%s\nexit 0\nok | 8379 passed (12 steps) | 0 failed (2 ignored) (3m41s)\n' "$checks" > "$PERSIST"
+cut30="$(printf '%s' "$checks" | head -c 30000)"
+# post_cut <key> <persisted path>: a successful run whose stdout Claude Code cut, the whole of it saved
+post_cut() {
+  jq -nc --arg s "$1" --arg o "$cut30" --arg p "$2" --arg cwd "$REPO" \
+    '{session_id:$s, cwd:$cwd, hook_event_name:"PostToolUse", tool_name:"Bash", tool_use_id:"tu1",
+      tool_input:{command:"deno task test 2>&1 > /tmp/full.log; echo \"exit $?\"; grep passed /tmp/full.log"},
+      tool_response:{stdout:$o, stderr:"", interrupted:false, isImage:false, persistedOutputPath:$p, persistedOutputSize:54798}}' \
+    | HOME="$FAKEHOME" CLAUDE_CODE_ENTRYPOINT=claude-vscode bash "$CS" posttooluse >/dev/null 2>&1
+}
+post_cut p1 "$PERSIST"
+assert_eq "a run past Claude Code's cut: its summary is read from the full output it saved" "yes" \
+  "$(cap p1 | jq -r .output | grep -q '^ok | 8379 passed' && echo yes || echo no)"
+cp "$PERSIST" "$TMP/elsewhere/b1.txt"
+post_cut p2 "$TMP/elsewhere/b1.txt"
+assert_eq "...but only from Claude Code's own tool-results folder, never a path elsewhere" "no" \
+  "$(cap p2 | jq -r .output | grep -q '8379 passed' && echo yes || echo no)"
+post_cut p3 "$FAKEHOME/.claude/projects/-r-CBS/s1/tool-results/gone.txt"
+assert_eq "...and a saved file that's gone leaves the cut output, still recorded" "yes" \
+  "$(cap p3 | jq -r .output | grep -q '^Check lib/module-' && echo yes || echo no)"
+
 printf '{}' > "$CC_CONFIG_FILE"
 post k8 Bash "deno task test" "ok | 1 passed | 0 failed"
 assert_eq "with no capture gate configured, nothing is recorded" "" "$(cap k8)"
