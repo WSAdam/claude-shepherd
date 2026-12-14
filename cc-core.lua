@@ -3273,6 +3273,117 @@ function M.mergeQueue(reqs, approved, sent, now)
   return out
 end
 
+-- ---- Merge trains (2026-12-14, US-233) ---------------------------------------------------------
+-- The batch review: five Chargeback Sentinel units each waited for the merge ahead of them, then
+-- rebased and ran the 3.6-minute suite one after another -- 30 of the batch's 47 minutes. Units that
+-- are approved and ready in one repo at the same time now form a TRAIN: Shepherd stacks them on the
+-- base in its own scratch worktree (FX, in the merge-gate lane), runs the repo's test command once on
+-- the combined code, and releases them in order with a train-tested approval (no suite run of their
+-- own; cc-merge.sh prints those steps). A unit that conflicts leaves the train; a red train falls
+-- back to one at a time. After the last unit lands, FX checks the base holds exactly the tested tree.
+do
+  M.TRAIN_MAX = 5
+  local function sq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+  local function hex40(s) return type(s) == "string" and s:match("^%x+$") and #s >= 7 and s or nil end
+
+  -- New trains: per repo with no merge in flight and no train already, the approved, still-requested
+  -- keys that are eligible (FX: the repo has a test command to run), in approval order, at most
+  -- TRAIN_MAX -- when there are at least 2. -> { { commonDir, keys } }
+  function M.trainForm(reqs, approved, sent, trains, eligible)
+    reqs, eligible = reqs or {}, eligible or {}
+    local busy = {}
+    for key, s in pairs(sent or {}) do
+      local r = reqs[key]
+      if r and r.nonce == s.nonce and r.phase == "requested" then busy[r.commonDir] = true end
+    end
+    for _, r in pairs(reqs) do if r.phase == "approved" then busy[r.commonDir] = true end end
+    local inTrain = {}
+    for _, tr in pairs(trains or {}) do
+      busy[tr.commonDir] = true
+      for _, k in ipairs(tr.keys or {}) do inTrain[k] = true end
+    end
+    local byRepo = {}
+    for key, a in pairs(approved or {}) do
+      local r = reqs[key]
+      if r and eligible[key] and not inTrain[key] and r.nonce == a.nonce and r.phase == "requested"
+         and not (sent and sent[key]) and not busy[r.commonDir] then
+        byRepo[r.commonDir] = byRepo[r.commonDir] or {}
+        table.insert(byRepo[r.commonDir], { key = key, at = tonumber(a.at) or 0 })
+      end
+    end
+    local out = {}
+    for repo, list in pairs(byRepo) do
+      if #list >= 2 then
+        table.sort(list, function(x, y) if x.at ~= y.at then return x.at < y.at end return x.key < y.key end)
+        local keys = {}
+        for i = 1, math.min(#list, M.TRAIN_MAX) do keys[i] = list[i].key end
+        out[#out + 1] = { commonDir = repo, keys = keys }
+      end
+    end
+    table.sort(out, function(x, y) return x.commonDir < y.commonDir end)
+    return out
+  end
+
+  -- A train's scratch worktree: ~/.claude/cc-scratch/train-<id>, never inside a repo's own worktrees.
+  function M.isTrainScratch(p)
+    return type(p) == "string" and p:sub(1, 1) == "/" and not p:find("/.claude/worktrees/", 1, true)
+      and not p:find("..", 1, true) and (p:match("/train%-[%w%-]+$") ~= nil)
+  end
+
+  -- The train's one background run: a detached worktree at the base, the repo's .worktreeinclude files
+  -- (.env and the like) copied from the main checkout, each unit's commits picked on top in order (a
+  -- unit that conflicts is aborted and reported, the rest go on), the stacked tree printed, then the
+  -- test command run once there. The worktree is removed with git -- never rm -rf. Output markers:
+  -- "@@unit <i> ok|conflict", "@@tree <sha>". nil when the spec isn't safe to run.
+  function M.trainStackCmd(spec)
+    if type(spec) ~= "table" or type(spec.commonDir) ~= "string" or spec.commonDir:sub(1, 1) ~= "/" then return nil end
+    if type(spec.mainRoot) ~= "string" or spec.mainRoot:sub(1, 1) ~= "/" then return nil end
+    if not M.isTrainScratch(spec.scratch) or not hex40(spec.baseSha) then return nil end
+    if type(spec.command) ~= "string" or not spec.command:match("%S") then return nil end
+    local units = type(spec.units) == "table" and spec.units or {}
+    if #units < 1 or #units > M.TRAIN_MAX then return nil end
+    for _, u in ipairs(units) do if not hex40(u.sha) then return nil end end
+    local GIT = M.GIT .. " -c core.hooksPath=/dev/null -c commit.gpgSign=false"
+    local G, S, R = GIT .. " --git-dir=" .. sq(spec.commonDir), sq(spec.scratch), sq(spec.mainRoot)
+    local GS = GIT .. " -C " .. S
+    local cleanup = G .. " worktree remove --force " .. S .. " >/dev/null 2>&1 || " .. G .. " worktree prune >/dev/null 2>&1"
+    local parts = {
+      "n=0",
+      "if [ -f " .. R .. "/.worktreeinclude ]; then (cd " .. R .. " && " .. M.GIT
+        .. " ls-files -o -i --exclude-from=.worktreeinclude) | while IFS= read -r f; do mkdir -p \"$(dirname "
+        .. S .. "/\"$f\")\" && cp -p " .. R .. "/\"$f\" " .. S .. "/\"$f\"; done; fi",
+    }
+    for i, u in ipairs(units) do
+      parts[#parts + 1] = "if mb=$(" .. G .. " merge-base " .. spec.baseSha .. " " .. u.sha .. ") && " .. GS
+        .. " cherry-pick --keep-redundant-commits \"$mb\".." .. u.sha .. " >/dev/null 2>&1; then echo '@@unit " .. i
+        .. " ok'; n=$((n+1)); else " .. GS .. " cherry-pick --abort >/dev/null 2>&1; echo '@@unit " .. i .. " conflict'; fi"
+    end
+    parts[#parts + 1] = "echo \"@@tree $(" .. GS .. " rev-parse 'HEAD^{tree}')\""
+    parts[#parts + 1] = "if [ \"$n\" -gt 0 ]; then (cd " .. S .. " && " .. spec.command .. "); rc=$?; else echo "
+      .. sq(M.GATE_NORUN_TOKEN .. ": no unit of the train applied on the base") .. "; rc=" .. M.TEST_LOCK_EXIT .. "; fi"
+    return "if " .. G .. " worktree add --detach " .. S .. " " .. spec.baseSha .. " >/dev/null 2>&1; then "
+      .. table.concat(parts, "; ") .. "; " .. cleanup .. "; exit $rc; fi; echo "
+      .. sq(M.GATE_NORUN_TOKEN .. ": Shepherd couldn't set up the train's worktree at " .. spec.baseSha) .. "; "
+      .. cleanup .. "; exit " .. M.TEST_LOCK_EXIT
+  end
+
+  -- The run's markers: { units = { [i] = "ok" | "conflict" }, tree = sha | nil }.
+  function M.parseTrainOutput(out)
+    local p = { units = {} }
+    if type(out) ~= "string" then return p end
+    for i, st in out:gmatch("@@unit (%d+) (%a+)") do p.units[tonumber(i)] = st end
+    p.tree = out:match("@@tree (%x+)")
+    return p
+  end
+
+  -- What a train-tested approval carries (FX.writeMergeDecision -> cc-merge.sh): the train, this
+  -- unit's place in it, and the tree its test passed on.
+  function M.trainDecision(train, n, of)
+    if type(train) ~= "table" then return nil end
+    return { id = train.id, tree = train.tree, command = train.command, n = tonumber(n), of = tonumber(of) }
+  end
+end
+
 -- Does this merge state want Adam? Only a request he hasn't answered, or a unit that came back
 -- blocked. 2026-09-15: a merged unit whose tab Shepherd couldn't close, or a merge with leftovers,
 -- is housekeeping -- its card says so quietly (Close tab / Dismiss in the review) instead of a red

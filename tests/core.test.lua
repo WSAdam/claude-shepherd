@@ -16432,6 +16432,59 @@ do
   check("...while playwright install isn't", core.bashIsTest("npx playwright install chromium") == false)
 end
 
+-- ---- merge trains (2026-12-14, US-233) ----
+do
+  -- The batch review: five CBS units each waited for the merge ahead, then rebased and ran the 3.6-min
+  -- suite one after another -- 30 of the batch's 47 minutes. Units ready together now form a train:
+  -- stacked in Shepherd's own worktree, tested once, released in order with no suite run of their own.
+  local function req(key, repo, at, phase) return { key = key, nonce = "n-" .. key, commonDir = repo, phase = phase or "requested", at = at } end
+  local reqs = { a = req("a", "/r/A/.git", 10), b = req("b", "/r/A/.git", 20), c = req("c", "/r/A/.git", 30),
+                 d = req("d", "/r/B/.git", 5), e = req("e", "/r/C/.git", 1), f = req("f", "/r/C/.git", 2) }
+  local function ap(k, at) return { nonce = "n-" .. k, at = at } end
+  local approved = { a = ap("a", 12), b = ap("b", 11), c = ap("c", 13), d = ap("d", 1), e = ap("e", 1), f = ap("f", 2) }
+  local eligible = { a = true, b = true, c = true, d = true, e = true }
+  local t = core.trainForm(reqs, approved, {}, {}, eligible)
+  local byRepo = {}
+  for _, tr in ipairs(t) do byRepo[tr.commonDir] = tr end
+  check("units ready together in one repo form a train, in the order they were approved",
+        byRepo["/r/A/.git"] and table.concat(byRepo["/r/A/.git"].keys, ",") == "b,a,c")
+  check("...one ready unit alone merges as before: no train", byRepo["/r/B/.git"] == nil)
+  check("...nor does a unit whose repo has no test command to run (not eligible)", byRepo["/r/C/.git"] == nil)
+  local many, manyA, manyE = {}, {}, {}
+  for i = 1, 7 do local k = "m" .. i; many[k] = req(k, "/r/M/.git", i); manyA[k] = ap(k, i); manyE[k] = true end
+  local tm = core.trainForm(many, manyA, {}, {}, manyE)
+  check("...at most 5 to a train", tm[1] and #tm[1].keys == core.TRAIN_MAX and core.TRAIN_MAX == 5)
+  check("...none while a merge is in flight in that repo",
+        #core.trainForm(reqs, approved, { b = { nonce = "n-b", at = 100 } }, {}, eligible) == 0 or
+        (function() for _, tr in ipairs(core.trainForm(reqs, approved, { b = { nonce = "n-b", at = 100 } }, {}, eligible)) do
+          if tr.commonDir == "/r/A/.git" then return false end end return true end)())
+  check("...nor while that repo already has a train", #core.trainForm(reqs, approved, {}, { { commonDir = "/r/A/.git", keys = { "x" } } }, eligible) == 0)
+
+  local SHA1, SHA2, BASE = string.rep("1", 40), string.rep("2", 40), string.rep("b", 40)
+  local spec = { commonDir = "/r/A/.git", mainRoot = "/r/A", scratch = "/h/.claude/cc-scratch/train-7", baseSha = BASE,
+                 units = { { sha = SHA1 }, { sha = SHA2 } }, command = "deno task test" }
+  local cmd = core.trainStackCmd(spec)
+  check("the train's script stacks each unit by its commits on the base, in order",
+        type(cmd) == "string" and cmd:find("worktree add --detach '/h/.claude/cc-scratch/train-7' " .. BASE, 1, true) ~= nil
+        and cmd:find(SHA1, 1, true) < cmd:find(SHA2, 1, true) and cmd:find("cherry-pick", 1, true) ~= nil)
+  check("...copies the repo's .worktreeinclude files into it", cmd:find("--exclude-from=.worktreeinclude", 1, true) ~= nil)
+  check("...runs the test command there once", select(2, cmd:gsub("deno task test", "")) == 1)
+  check("...and removes its worktree with git, never rm -rf",
+        cmd:find("worktree remove --force", 1, true) ~= nil and not cmd:find("rm -rf", 1, true))
+  check("...refused for a scratch path that isn't a train's, or inside the repo's worktrees",
+        core.trainStackCmd({ commonDir = "/r/A/.git", mainRoot = "/r/A", scratch = "/r/A/.claude/worktrees/train-1",
+          baseSha = BASE, units = spec.units, command = "x" }) == nil
+        and core.trainStackCmd({ commonDir = "/r/A/.git", mainRoot = "/r/A", scratch = "/tmp/other", baseSha = BASE,
+          units = spec.units, command = "x" }) == nil)
+  local out = "@@unit 1 ok\n@@unit 2 conflict\n@@unit 3 ok\n@@tree " .. string.rep("c", 40) .. "\nok | 8379 passed | 0 failed\n"
+  local p = core.parseTrainOutput(out)
+  check("the run says which units stacked and the code it tested",
+        p.units[1] == "ok" and p.units[2] == "conflict" and p.units[3] == "ok" and p.tree == string.rep("c", 40))
+  local d = core.trainDecision({ id = "t7", tree = string.rep("c", 40), command = "deno task test" }, 2, 3)
+  check("a train-tested approval carries the train, the unit's place and the tested code",
+        d.id == "t7" and d.n == 2 and d.of == 3 and d.tree == string.rep("c", 40) and d.command == "deno task test")
+end
+
 -- ---- Compare calls GitHub one at a time, spaced, and stops at a rate limit (2026-12-14) ----
 do
   -- Adam: "calm it down" -- 4 calls at once tripped GitHub's secondary rate limit 6 times in 5 days

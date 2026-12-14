@@ -187,6 +187,7 @@ S "== bash: the suite refuses a second concurrent run in one checkout ==" 'bash 
 S "== bash: the suites run several at a time, each printed whole in list order with its time; S1 runs alone; a failure is named (2026-12-11) ==" 'bash "$DIR/run-parallel.test.sh"'
 S "== bash: a full run that passed on this exact code counts again -- in any worktree, after a fast-forward; never with uncommitted or untracked files, a red run, FORCE=1 or Shepherd's fresh gate (2026-12-11) ==" 'bash "$DIR/run-cache.test.sh"'
 S "== bash: cc-speed.sh -- per project, before and after a date: build time, merge wait, tab to merged, merges on the grant vs by click (not recorded before the ledger kept it), waits on Adam by kind (literal records in __fixtures__/speed, 2026-12-14) ==" 'bash "$DIR/speed.test.sh"'
+S "== bash: a merge train's one run against real git -- units stacked on the base in order, a conflicting one left out, .worktreeinclude copied, the test run once, the worktree removed with git (core.trainStackCmd, 2026-12-14) ==" 'bash "$DIR/train.test.sh"'
 S "== bash: a unit's own test run, captured by the PostToolUse hook for a capture gate -- command, output tail, checkout, commit, clean; nothing for other commands or tools (cc-status.sh, 2026-12-11) ==" 'bash "$DIR/capture.test.sh"'
 S "== lua: no assignment to a for-loop variable (read-only in Lua 5.5) ==" 'lua "$DIR/loopvar.test.lua"'
 S "== lua: cc-core ==" 'lua "$DIR/core.test.lua"'
