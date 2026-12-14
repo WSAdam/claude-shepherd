@@ -6013,5 +6013,40 @@ do
     and fn:find("hs.alert", 1, true) == nil)
 end
 
+-- ---- The Speed tab's wiring (2026-12-14, US-232) ----
+-- Adam: "a feature for tracking efficiencies in a new tab next to compare". The numbers come from
+-- cc-speed.sh in a background task (it reads weeks of ledger: never synchronous on the tick); the
+-- renderer is tests/speed-tab.test.js, the rules core.speed* in tests/core.test.lua.
+do
+  local f = io.open(ROOT .. "claude-dashboard.lua", "r")
+  local src = f and f:read("*a") or ""
+  if f then f:close() end
+  local run_ = src:match("function FX%.speedRun%(kind, date%).-\nend")
+  check("speed: cc-speed.sh runs as a background task, never hs.execute",
+    run_ ~= nil and run_:find("FX.taskToFiles(", 1, true) ~= nil and run_:find("hs.execute", 1, true) == nil)
+  check("speed: ...the task is retained on FX._speed until it settles", run_ ~= nil and run_:find("S.runs[kind] = run", 1, true) ~= nil)
+  local step = src:match("function FX%.stepSpeed%(%).-\nend")
+  check("speed: the tick only checks the clock (core.speedDue) and ends a run that hangs",
+    step ~= nil and step:find("core.speedDue(S.at, now)", 1, true) ~= nil and step:find(":terminate()", 1, true) ~= nil)
+  check("speed: the tick runs that step under pcall", src:find("pcall(FX.stepSpeed)", 1, true) ~= nil)
+  -- 2026-12-14: the first deploy started cc-speed.sh on Shepherd's very first tick -- work for anyone
+  -- who never opens the tab, and an extra task three stubbed suites counted. Like Compare: not until
+  -- the tab is first opened.
+  check("speed: nothing runs on the tick until the tab has been opened once",
+    step ~= nil and step:find("if S.at and not S.runs.weeks and core.speedDue(S.at, now)", 1, true) ~= nil)
+  check("speed: opening the tab reads again when the numbers are 15 minutes old",
+    src:find('if a == "speed-load" then', 1, true) ~= nil and src:find("core.speedDue(FX._speed.at, FX.now(), true)", 1, true) ~= nil)
+  check("speed: a marker's date is checked before it reaches the script",
+    src:find('if a == "speed-split" then', 1, true) ~= nil and src:find('date:match("^%d%d%d%d%-%d%d%-%d%d$")', 1, true) ~= nil)
+  check("speed: the tab's panel and its activation are there",
+    src:find('<div class="d-panel" data-tab="speed">', 1, true) ~= nil and src:find('send("speed-load", "");', 1, true) ~= nil)
+  check("speed: the markers come from the changelog shipped to the Hammerspoon folder",
+    src:find('hs.configdir .. "/CHANGELOG.md"', 1, true) ~= nil)
+  local shipped = io.open(ROOT .. "SHIPPED", "r")
+  local list = shipped and shipped:read("*a") or ""
+  if shipped then shipped:close() end
+  check("speed: ...and SHIPPED ships it there", list:find("\nCHANGELOG.md%s+hs\n") ~= nil)
+end
+
 print(string.format("-- ui.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

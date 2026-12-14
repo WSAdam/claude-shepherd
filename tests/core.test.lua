@@ -16423,6 +16423,74 @@ do
   check("...nothing to read, nothing", core.unitTiming(nil, "u2") == nil and core.unitTiming("", "u2") == nil)
 end
 
+-- ---- the Speed tab (2026-12-14, US-232) ----
+do
+  -- Adam: "a feature for tracking efficiencies in a new tab next to compare". The tab reads
+  -- cc-speed.sh --weeks 8 --json (run in the background) and marks Shepherd's changelog entries.
+  local ids = {}
+  for i, t in ipairs(core.DETAIL_TABS) do ids[t.id] = i end
+  check("the Speed tab sits right after Compare", ids.speed ~= nil and ids.speed == ids.compare + 1)
+
+  local CL = "# Changelog\n\nprose\n\n## 2026-12-14 — Faster builds: a parallel suite\n\n- x\n"
+    .. "## 2026-12-11 - M1: known gaps closed\n## not a date heading\n### 2026-12-01 — a sub-heading\n"
+    .. "## 2026-11-02 — " .. string.rep("long ", 30) .. "\n## 2026-10-0"
+  local m = core.changelogMarkers(CL)
+  check("each dated ## heading of the changelog is a marker, newest first",
+        #m == 3 and m[1].date == "2026-12-14" and m[1].title == "Faster builds: a parallel suite" and m[2].date == "2026-12-11"
+        and m[2].title == "M1: known gaps closed")
+  check("...a long title is cut, never past 60 characters", utf8.len(m[3].title) <= 60)
+  check("...nothing to read, no markers", #core.changelogMarkers(nil) == 0)
+
+  local weeks = { "2026-11-30", "2026-12-07", "2026-12-14" }
+  local on = core.speedMarkerWeeks(m, weeks)
+  check("a marker lands on the week its date falls in", on["2026-12-14"] and on["2026-12-14"][1].date == "2026-12-14"
+        and on["2026-12-07"] and on["2026-12-07"][1].date == "2026-12-11")
+  check("...one before the first week isn't shown", on["2026-11-30"] == nil)
+
+  local function wk(units, open, total, merged, wph, waits)
+    return { units = units, open = open, totalMin = total, merged = merged, waitHoursPerDay = wph,
+             waits = waits or { question = { n = 0, seconds = 0 }, approval = { n = 0, seconds = 0 },
+                                merge = { n = 0, seconds = 0 }, batch = { n = 0, seconds = 0 } } }
+  end
+  local order = { "2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30", "2026-12-07", "2026-12-14" }
+  local raw = core.json.encode({ v = 1, mode = "weeks", order = order,
+    periods = { ["2026-12-14"] = { from = 1, to = 2, days = 0.4 } },
+    all = { ["2026-11-09"] = wk(9, 0, 100, nil, 6), ["2026-11-16"] = wk(11, 1, 90, nil, 6), ["2026-11-23"] = wk(10, 0, 80, nil, 5),
+            ["2026-11-30"] = wk(12, 2, 90, nil, 5), ["2026-12-07"] = wk(13, 1, 84, nil, 5.9),
+            ["2026-12-14"] = wk(7, 1, 25, { grant = 3, click = 1 }, 1.5,
+              { question = { n = 17, seconds = 1800 }, approval = { n = 0, seconds = 0 }, merge = { n = 2, seconds = 360 }, batch = { n = 0, seconds = 0 } }) },
+    projects = { { project = "CBS <b>", root = "/r/CBS", ["2026-12-14"] = wk(6, 1, 24, { grant = 3, click = 1 }, 1.4,
+      { question = { n = 9, seconds = 33120 }, approval = { n = 1, seconds = 60 }, merge = { n = 0, seconds = 0 }, batch = { n = 0, seconds = 0 } }) } } })
+  local rep = core.parseSpeed(raw)
+  check("the report is read and kept to its known fields", rep and rep.mode == "weeks" and #rep.order == 6 and rep.projects[1].root == "/r/CBS")
+  check("...a report that isn't one reads as nothing", core.parseSpeed("{}") == nil and core.parseSpeed("garbage") == nil
+        and core.parseSpeed(core.json.encode({ v = 1, mode = "weeks", order = { "../x" } })) == nil)
+  local h = core.speedHeadline(rep)
+  local by = {}
+  for _, r in ipairs(h or {}) do by[r.key] = r end
+  check("the headline has its four numbers, in order", h and #h == 4 and h[1].key == "landed" and h[2].key == "cycle"
+        and h[3].key == "grant" and h[4].key == "waits")
+  check("units landed: this week, last week, and the 4 complete weeks before this one averaged",
+        by.landed.cur == 6 and by.landed.last == 12 and by.landed.avg == 10.5)
+  check("...tab → merged going down is better", by.cycle.cur == 25 and by.cycle.better == true)
+  check("...merges on your grant as a share, and none recorded before reads nil, never 0",
+        by.grant.cur == 75 and by.grant.last == nil and by.grant.avg == nil and by.grant.better == nil)
+  check("...hours a day waiting on you going down is better", by.waits.cur == 1.5 and by.waits.better == true)
+  check("...fewer units landed is worse", by.landed.better == false)
+  check("...each with its weekly series for the bars, a week with nothing recorded left empty",
+        #by.landed.series == 6 and by.landed.series[1].k == "2026-11-09" and by.landed.series[6].v == 6
+        and by.grant.series[5].v == nil and by.grant.series[6].v == 75)
+  local big = core.speedBiggestWait(rep)
+  check("the week's biggest wait on you names the kind, the project and the hours  (" .. tostring(big) .. ")",
+        big == "Biggest wait on you this week: questions in CBS <b>, 9.2 h (9)")
+  check("a report with no waits this week has no sentence",
+        core.speedBiggestWait(core.parseSpeed(core.json.encode({ v = 1, mode = "weeks", order = { "2026-12-14" },
+          all = { ["2026-12-14"] = wk(0, 0, nil, nil, 0) }, projects = {} }))) == nil)
+  check("refresh: due with nothing yet, then hourly", core.speedDue(nil, 1000) == true and core.speedDue(1000, 4599) == false
+        and core.speedDue(1000, 4600) == true)
+  check("...and when the tab opens on numbers 15 minutes old", core.speedDue(1000, 1899, true) == false and core.speedDue(1000, 1900, true) == true)
+end
+
 
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -7356,6 +7356,103 @@ function FX.stepCompare()
   if C.exists and core.compareDue(C.state, now, core.localTzOffset(now)) then FX.compareStart("daily") end
 end
 
+-- ---- The Speed tab (2026-12-14, US-232) ----
+-- `cc-speed.sh --weeks 8 --all --json` in a background task, never on the tick itself: FX.stepSpeed
+-- only checks the clock (core.speedDue: hourly) and ends a run that hangs; opening the tab asks again
+-- when the numbers are 15 minutes old. A changelog marker's click runs `--split <date>` instead. The
+-- markers are the dated headings of the changelog shipped to ~/.hammerspoon, read when the tab opens
+-- and kept by the file's modification time. Nothing is typed into the tab.
+FX._speed = { rep = nil, at = nil, runs = {}, split = nil, markers = nil, markersMtime = nil, error = nil }
+function FX.speedScript() return CLAUDE_DIR .. "/cc-speed.sh" end
+
+-- kind "weeks" | "split" (with its YYYY-MM-DD date). One run of each kind at a time. -> started?
+function FX.speedRun(kind, date)
+  local S = FX._speed
+  if S.runs[kind] then return false end
+  local args = { FX.speedScript() }
+  if kind == "split" then
+    if type(date) ~= "string" or not date:match("^%d%d%d%d%-%d%d%-%d%d$") then return false end
+    for _, x in ipairs({ "--split", date, "--all", "--json" }) do args[#args + 1] = x end
+  else
+    for _, x in ipairs({ "--weeks", tostring(core.SPEED_WEEKS), "--all", "--json" }) do args[#args + 1] = x end
+  end
+  local run = { at = FX.now() }
+  run.settle = function(rep)
+    if S.runs[kind] ~= run then return end
+    S.runs[kind] = nil
+    if kind == "split" then
+      if rep then S.split, S.error = { date = date, rep = rep }, nil
+      else S.error = "Couldn't read the numbers before and after " .. date end
+    else
+      S.at = FX.now()   -- a failed run waits its hour too, never every tick
+      if rep then S.rep, S.error = rep, nil else S.error = "cc-speed.sh gave no numbers" end
+    end
+    FX.speedPush()
+  end
+  local ok, t = pcall(function()
+    return FX.taskToFiles("/bin/bash", function(code, out)
+      local rep = (tonumber(code) == 0) and core.parseSpeed(out) or nil
+      if not rep then print("[cc-dashboard] ⚠️ speed: cc-speed.sh gave no numbers (" .. kind .. ", exit " .. tostring(code) .. ")") end
+      run.settle(rep)
+    end, args)
+  end)
+  run.task = (ok and t) or nil
+  S.runs[kind] = run
+  if not (run.task and run.task:start()) then
+    print("❌ [cc-dashboard] speed: couldn't start cc-speed.sh")
+    run.settle(nil)
+    return false
+  end
+  print("[cc-dashboard] 🔍 speed: reading the " .. (kind == "split" and ("numbers around " .. date) or "weekly numbers"))
+  return true
+end
+
+function FX.stepSpeed()
+  local S, now = FX._speed, FX.now()
+  local late = {}
+  for kind, run in pairs(S.runs) do
+    if now - run.at >= core.SPEED_TASK_TIMEOUT then late[#late + 1] = { kind = kind, run = run } end
+  end
+  for _, l in ipairs(late) do
+    pcall(function() l.run.task:terminate() end)
+    print("[cc-dashboard] ⚠️ speed: cc-speed.sh ran past " .. core.SPEED_TASK_TIMEOUT .. "s; ended it")
+    l.run.settle(nil)
+  end
+  -- nothing runs until the tab is first opened (S.at is set by that first read); hourly after that
+  if S.at and not S.runs.weeks and core.speedDue(S.at, now) then FX.speedRun("weeks") end
+end
+
+-- The changelog's markers, re-read only when the file changed.
+function FX.speedMarkers()
+  local S, path = FX._speed, hs.configdir .. "/CHANGELOG.md"
+  local mt
+  pcall(function() mt = hs.fs.attributes(path, "modification") end)
+  if S.markers and mt and S.markersMtime == mt then return S.markers end
+  S.markers, S.markersMtime = core.changelogMarkers(FX.readFile(path)), mt
+  return S.markers
+end
+
+function FX.speedView()
+  local S = FX._speed
+  local markers = FX.speedMarkers()
+  local v = { rep = S.rep, at = S.at, running = S.runs.weeks ~= nil, splitRunning = S.runs.split ~= nil,
+              error = S.error, split = S.split, markers = markers, roots = {},
+              headline = core.speedHeadline(S.rep), biggest = core.speedBiggestWait(S.rep),
+              markerWeeks = S.rep and core.speedMarkerWeeks(markers, S.rep.order) or {} }
+  -- a project's folder -> a live card's stack, for a row's link to that project's ⏱ Time
+  for _, it in pairs(byKey) do
+    if type(it.mainRoot) == "string" and it.mainRoot ~= "" and it.stackKey then v.roots[core.normDir(it.mainRoot)] = it.stackKey end
+  end
+  return v
+end
+
+function FX.speedPush()
+  if not wv then return end
+  local ok, js = pcall(function() return "window.ccSpeed(" .. hs.json.encode(FX.speedView()) .. ")" end)
+  if ok then pcall(function() wv:evaluateJavaScript(js) end)
+  else print("[cc-dashboard] ❌ speed: couldn't build the view: " .. tostring(js)) end
+end
+
 -- What the receipt needs beyond the request (core.mergeReceipt's ctx): a batch unit's brief (the
 -- driver's words), the session's first prompt (read once per request), and the repo's requirements.
 function FX.receiptCtx(r, it)
@@ -14122,6 +14219,21 @@ local function handleBridgeMsg(msg)
   -- Compare tab (2026-10-27; it replaced the Requirements tab): the board, the same on every card.
   -- Opening it creates ~/.claude/cc-compare.json -- until then Shepherd never calls GitHub for it --
   -- and starts a check when one is due (FX.compareStart: background gh tasks only).
+  -- Speed tab (2026-12-14, US-232): the same numbers on every card. Opening it reads them again when
+  -- they are 15 minutes old; a changelog marker asks for before/after its date ("" = back to weekly).
+  if a == "speed-load" then
+    if not FX._speed.runs.weeks and core.speedDue(FX._speed.at, FX.now(), true) then FX.speedRun("weeks") end
+    FX.speedPush()
+    return
+  end
+  if a == "speed-split" then
+    local date = tostring(payload.v or "")
+    if date == "" then FX._speed.split = nil; FX.speedPush(); return end
+    if not date:match("^%d%d%d%d%-%d%d%-%d%d$") then return end
+    if not FX.speedRun("split", date) then FX.alert("Speed is already reading the numbers around a date") end
+    FX.speedPush()
+    return
+  end
   if a == "compare-load" then
     local st = FX.compareState()
     if not FX._compare.exists and not st.garbled then FX.compareSave() end
@@ -16052,6 +16164,27 @@ local HTML = [[
                        border-radius:7px; padding:3px 10px; font-size:12px; cursor:pointer; }
   #d-stories .us-add:hover { color:var(--accent-text); border-color:var(--accent); }
   /* Compare tab (2026-10-27): a weekly GitHub leaderboard */
+  /* Speed tab (2026-12-14, US-232) */
+  #d-speed { font-size:12px; color:var(--text-2); }
+  #d-speed .sp-sum { color:var(--text-3); margin:2px 0 8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  #d-speed table { border-collapse:collapse; width:100%; margin-bottom:10px; }
+  #d-speed th { color:var(--text-3); font-weight:500; text-align:right; padding:2px 6px; white-space:nowrap; }
+  #d-speed th:first-child, #d-speed td:first-child { text-align:left; }
+  #d-speed td { text-align:right; padding:2px 6px; white-space:nowrap; }
+  #d-speed .sp-good { color:#4ade80; } #d-speed .sp-bad { color:#f87171; } #d-speed .sp-dim { color:var(--text-3); }
+  #d-speed .sp-trend { display:flex; align-items:flex-end; gap:8px; margin:2px 0; }
+  #d-speed .sp-tl { width:150px; flex:none; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #d-speed .sp-bars { display:flex; align-items:flex-end; gap:3px; height:30px; flex:1; }
+  #d-speed .sp-col { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; min-width:0; }
+  #d-speed .sp-bar { width:100%; max-width:22px; background:var(--accent, #60a5fa); opacity:.55; border-radius:2px 2px 0 0; }
+  #d-speed .sp-bar.sp-now { opacity:1; }
+  #d-speed .sp-axis .sp-bars { height:auto; align-items:flex-start; }
+  #d-speed .sp-wk { color:var(--text-3); font-size:10px; }
+  #d-speed .sp-mark, #d-speed .sp-ml { background:none; border:0; color:#fbbf24; cursor:pointer; padding:0 2px; font-size:11px; }
+  #d-speed .sp-ml { display:block; color:var(--text-2); text-align:left; padding:1px 0; }
+  #d-speed .sp-big { margin:8px 0; color:var(--text-1, #fff); }
+  #d-speed tr.sp-row { cursor:pointer; } #d-speed tr.sp-row:hover td { background:rgba(255,255,255,.04); }
+  #d-speed .sp-note { color:var(--text-3); margin:4px 0; }
   #d-compare .cmp-head { display:flex; align-items:center; gap:8px; margin:2px 0 8px; flex-wrap:wrap; }
   #d-compare .cmp-seg { display:inline-flex; border:1px solid var(--border); border-radius:7px; overflow:hidden; }
   #d-compare .cmp-seg button { background:none; border:0; color:var(--text-3); font-size:12px; padding:3px 10px; cursor:pointer; }
@@ -16941,6 +17074,10 @@ local HTML = [[
     <!-- Compare (2026-10-27; it replaced Requirements): you against up to 5 GitHub users, weekly -->
     <div class="d-panel" data-tab="compare">
       <div id="d-compare" onclick="compareAct(event)"></div>
+    </div>
+    <!-- Speed (2026-12-14, US-232): how fast work lands, week by week, with the changelog's markers -->
+    <div class="d-panel" data-tab="speed">
+      <div id="d-speed" onclick="speedAct(event)"></div>
     </div>
     <!-- The shared-window banner heads the KEYSTROKE controls it governs (2026-09-22). It used to
          sit under #d-head, above the merge review -- which is decided by files, works in a shared
@@ -19229,6 +19366,142 @@ local HTML = [[
     // that person wrote to; the column clicked ranks the board. Every login, repo and error
     // reaching innerHTML goes through esc().
     var COMPARE = { data:null, week:"this", sort:"commits", open:{}, draft:"", editing:null, nick:"" };
+    // ---- Speed tab (2026-12-14, US-232): how fast work lands, week by week ----
+    // Lua answers speed-load with window.ccSpeed(FX.speedView: { rep, headline, biggest, markers,
+    // markerWeeks, split, roots, running, splitRunning, error }) -- rep is core.parseSpeed's report.
+    // Project names and marker titles are repo and changelog words: esc() each. Nothing is typed in.
+    var SPEED = { data: null, note: "" };
+    window.ccSpeed = function(d){ SPEED.data = d || {}; if(detailTab === "speed") renderSpeed(); };
+    function renderSpeed(){
+      var box = document.getElementById("d-speed"); if(!box) return;
+      box.innerHTML = speedHtml(SPEED.data, SPEED.note);
+    }
+    function speedNum(v){ return typeof v === "number" && isFinite(v); }
+    function speedFmt(v, unit){
+      if(!speedNum(v)) return "—";
+      if(unit === "min") return v + " min";
+      if(unit === "%") return v + "%";
+      if(unit === "h") return v + " h";
+      return String(v);
+    }
+    function speedLanded(s){ return (s && speedNum(s.units)) ? Math.max(0, s.units - (s.open || 0)) : null; }
+    // ▲/▼ for the way a headline number went (against the 4-week average, else last week): green when
+    // that is better, red when worse; nothing when there's nothing to compare
+    function speedArrow(r){
+      if(r.better !== true && r.better !== false) return "";
+      var ref = speedNum(r.avg) ? r.avg : r.last;
+      var up = speedNum(r.cur) && speedNum(ref) && r.cur > ref;
+      return '<span class="' + (r.better ? "sp-good" : "sp-bad") + '">' + (up ? "▲" : "▼") + '</span>';
+    }
+    function speedHtml(d, note){
+      d = d || {};
+      if(d.split && d.split.rep) return speedSplitHtml(d, note);
+      var rep = d.rep, out = [];
+      if(!rep || !rep.order || !rep.order.length){
+        return '<div class="sp-note">' + esc(d.running ? "Reading the numbers…" : (d.error || "No numbers yet.")) + '</div>';
+      }
+      var order = rep.order, now = order[order.length - 1], prev = order.length > 1 ? order[order.length - 2] : null;
+      out.push('<div class="sp-sum">All projects · this week (from ' + esc(String(now).slice(5)) + ') so far, against last week and the 4 weeks before'
+        + (d.splitRunning ? " · reading before / after…" : "") + '</div>');
+      if(d.error) out.push('<div class="sp-note">' + esc(d.error) + '</div>');
+      out.push('<table><tr><th></th><th>this week</th><th>last week</th><th>4-wk avg</th><th></th></tr>');
+      (d.headline || []).forEach(function(r){
+        out.push('<tr><td>' + esc(r.label) + '</td><td>' + esc(speedFmt(r.cur, r.unit)) + '</td><td>' + esc(speedFmt(r.last, r.unit))
+          + '</td><td>' + esc(speedFmt(r.avg, r.unit)) + '</td><td>' + speedArrow(r) + '</td></tr>');
+      });
+      out.push('</table>');
+      // a bar per week for each headline number, the current week solid
+      (d.headline || []).forEach(function(r){
+        var ser = r.series || [], max = 0;
+        ser.forEach(function(p){ if(speedNum(p.v) && p.v > max) max = p.v; });
+        out.push('<div class="sp-trend"><div class="sp-tl">' + esc(r.label) + '</div><div class="sp-bars">');
+        ser.forEach(function(p, i){
+          var ht = (speedNum(p.v) && max > 0) ? Math.max(2, Math.round(p.v / max * 28)) : 0;
+          out.push('<div class="sp-col" title="' + esc(String(p.k) + ": " + speedFmt(p.v, r.unit)) + '"><div class="sp-bar'
+            + (i === ser.length - 1 ? " sp-now" : "") + '" style="height:' + ht + 'px"></div></div>');
+        });
+        out.push('</div></div>');
+      });
+      // the weeks, each changelog marker on its own; a click shows before / after its date
+      var mw = d.markerWeeks || {}, shown = [];
+      out.push('<div class="sp-trend sp-axis"><div class="sp-tl"></div><div class="sp-bars">');
+      order.forEach(function(k){
+        var ms = mw[k] || [];
+        var marks = ms.map(function(m){
+          shown.push(m);
+          return '<button class="sp-mark" data-speed-split="' + esc(m.date) + '" title="' + esc(m.date + " — " + m.title + " · click: before and after this date") + '">◆</button>';
+        }).join("");
+        out.push('<div class="sp-col"><div class="sp-wk">' + esc(String(k).slice(5)) + '</div>' + marks + '</div>');
+      });
+      out.push('</div></div>');
+      if(shown.length){
+        out.push('<div class="sp-note">Changes in these weeks (click one for before / after):</div>');
+        shown.forEach(function(m){ out.push('<button class="sp-ml" data-speed-split="' + esc(m.date) + '">◆ ' + esc(String(m.date).slice(5) + " · " + m.title) + '</button>'); });
+      }
+      if(d.biggest) out.push('<div class="sp-big">' + esc(d.biggest) + '</div>');
+      // a row per project with batch work in these weeks: this week, last week beside it
+      var rows = (rep.projects || []).filter(function(p){ return order.some(function(k){ var s = p[k]; return s && s.units > 0; }); });
+      var two = function(a, b, unit){ return esc(speedFmt(a, unit)) + (prev ? ' <span class="sp-dim">(' + esc(speedFmt(b, unit)) + ')</span>' : ""); };
+      if(rows.length){
+        out.push('<table><tr><th>project · this week <span class="sp-dim">(last)</span></th><th>landed</th><th>tab → merged</th><th>merge wait</th><th>grant / click</th><th>waits h/day</th></tr>');
+        rows.forEach(function(p){
+          var s = p[now] || {}, l = prev ? (p[prev] || {}) : {};
+          var mws = s.mergeWaitMin || {}, mwl = l.mergeWaitMin || {};
+          out.push('<tr class="sp-row" data-speed-root="' + esc(p.root || "") + '" data-speed-name="' + esc(p.project) + '" title="Open this project’s ⏱ Time">'
+            + '<td>' + esc(p.project) + '</td>'
+            + '<td>' + two(speedLanded(s), speedLanded(l)) + '</td>'
+            + '<td>' + two(s.totalMin, l.totalMin, "min") + '</td>'
+            + '<td>' + two(mws.median, mwl.median, "min") + '</td>'
+            + '<td>' + esc(s.merged ? (s.merged.grant + " / " + s.merged.click) : "—") + '</td>'
+            + '<td>' + two(s.waitHoursPerDay, l.waitHoursPerDay, "h") + '</td></tr>');
+        });
+        out.push('</table>');
+      }
+      if(note) out.push('<div class="sp-note">' + esc(note) + '</div>');
+      return out.join("");
+    }
+    // before and after a changelog marker's date: all projects, then each with batch work
+    function speedSplitHtml(d, note){
+      var sp = d.split, rep = sp.rep, out = [];
+      out.push('<div class="sp-sum">Before and after ' + esc(sp.date) + ' (the 28 days before against the days since)'
+        + ' <button class="in-btn" data-speed-weekly="1">Weekly</button></div>');
+      var blocks = [{ name: "All projects", st: rep.all || {} }];
+      (rep.projects || []).forEach(function(p){
+        var pb = p.before || {}, pa = p.after || {};
+        if((pb.units || 0) + (pa.units || 0) > 0) blocks.push({ name: p.project, st: { before: pb, after: pa } });
+      });
+      var merged = function(m){ return m ? (m.grant + " / " + m.click) : "not recorded"; };
+      blocks.forEach(function(bl){
+        var b = bl.st.before || {}, a = bl.st.after || {};
+        var bm = b.mergeWaitMin || {}, am = a.mergeWaitMin || {};
+        var rowsS = [];
+        rowsS.push({ t: "units landed", b: speedLanded(b), a: speedLanded(a) });
+        rowsS.push({ t: "build: tab → merge request", b: b.buildMin, a: a.buildMin, u: "min" });
+        rowsS.push({ t: "merge wait, median", b: bm.median, a: am.median, u: "min" });
+        rowsS.push({ t: "merge wait, p75", b: bm.p75, a: am.p75, u: "min" });
+        rowsS.push({ t: "tab → merged, median", b: b.totalMin, a: a.totalMin, u: "min" });
+        rowsS.push({ t: "waiting on you, h/day", b: b.waitHoursPerDay, a: a.waitHoursPerDay, u: "h" });
+        out.push('<table><tr><th>' + esc(bl.name) + '</th><th>before</th><th>after</th></tr>');
+        rowsS.forEach(function(r){ out.push('<tr><td>' + esc(r.t) + '</td><td>' + esc(speedFmt(r.b, r.u)) + '</td><td>' + esc(speedFmt(r.a, r.u)) + '</td></tr>'); });
+        out.push('<tr><td>merged on your grant / by your click</td><td>' + esc(merged(b.merged)) + '</td><td>' + esc(merged(a.merged)) + '</td></tr>');
+        out.push('</table>');
+      });
+      if(note) out.push('<div class="sp-note">' + esc(note) + '</div>');
+      return out.join("");
+    }
+    function speedAct(e){
+      var t = e && e.target;
+      while(t && t.hasAttribute && !(t.hasAttribute("data-speed-split") || t.hasAttribute("data-speed-weekly") || t.hasAttribute("data-speed-root"))) t = t.parentNode;
+      if(!t || !t.hasAttribute) return;
+      if(t.hasAttribute("data-speed-split")){ SPEED.note = ""; send("speed-split", t.getAttribute("data-speed-split")); return; }
+      if(t.hasAttribute("data-speed-weekly")){ SPEED.note = ""; send("speed-split", ""); return; }
+      // a project's row opens its ⏱ Time -- which needs a live card of it
+      var root = t.getAttribute("data-speed-root") || "", roots = (SPEED.data && SPEED.data.roots) || {};
+      var stack = root ? roots[root] : null;
+      if(stack){ SPEED.note = ""; openTimeLost("project", stack); return; }
+      SPEED.note = "No session of " + (t.getAttribute("data-speed-name") || "that project") + " is open, and its ⏱ Time needs one.";
+      renderSpeed();
+    }
     window.ccCompare = function(d){ COMPARE.data = d || {}; if(detailTab === "compare") renderCompare(); };
     function compareSorted(rows, sort){
       var out = (Array.isArray(rows) ? rows : []).slice();
@@ -20612,6 +20885,11 @@ local HTML = [[
         // one is due) and paints what it has meanwhile; ccCompare repaints
         send("compare-load", "");
         renderCompare();
+      } else if(detailTab === "speed"){
+        // 2026-12-14 (US-232): the same numbers on every card; Shepherd reads them again when they're
+        // 15 minutes old, and ccSpeed repaints
+        send("speed-load", "");
+        renderSpeed();
       }
     }
     // ---- L5 Changes tab: per-session git working-tree status + per-file diff --
@@ -26088,6 +26366,11 @@ function FX._refreshBody()
   do
     local okc, errc = pcall(FX.stepCompare)
     if not okc then print("[cc-dashboard] ❌ compare step failed: " .. tostring(errc)) end
+  end
+  -- Speed tab (2026-12-14, US-232): the hourly background read, and a hung one ended
+  do
+    local oksp, errsp = pcall(FX.stepSpeed)
+    if not oksp then print("[cc-dashboard] ❌ speed step failed: " .. tostring(errsp)) end
   end
   -- auto-compact with notes (2026-09-29): settings.json's override follows compact.*, each session
   -- gets its notes due-at, and the cards learn which sessions have notes

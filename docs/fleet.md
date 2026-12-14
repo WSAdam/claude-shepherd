@@ -263,6 +263,8 @@ turns the chips off and puts every Changes tab back to the plain list.
   project has `spec/product/user-stories.md` (below).
 - **Compare**: a weekly leaderboard of you against up to 5 GitHub users (below). The same board on
   every card.
+- **Speed**: how fast batch work lands, week by week, with Shepherd's own changes marked on their
+  weeks ([below](#speed-tab)). The same numbers on every card.
 
 The expensive tabs load only when opened. The **⋯** button hides tabs you don't want; your choice
 (and the last-open tab) is remembered per project.
@@ -297,6 +299,32 @@ Nothing calls GitHub until you first open the tab. After that, Shepherd checks o
 background (a few `gh` calls at a time, never blocking the panel), again on **Refresh**, and at once
 when the list changes. A check that fails says why on the tab and tries again an hour later.
 Everything lives in `~/.claude/cc-compare.json`.
+
+### Speed tab
+
+The **Speed** tab answers "did that change make the work land faster?" across every project:
+
+- **Four headline numbers** for this week so far, last week and the average of the 4 weeks before:
+  batch units landed, the median time from a unit's tab opening to its merge, the share of merges
+  that went through on your batch grant (without your click), and the hours a day sessions waited on
+  you (questions, approvals, merge clicks, batch proposals). An arrow shows which way each moved,
+  green when that's better and red when worse.
+- **A bar per week** for each number over the last 8 weeks, and under them the weeks with **◆
+  markers**: each dated heading of Shepherd's changelog, on its week. Click a marker (or its line in
+  the list below) to see every project **before and after that date** (the 28 days before against
+  the days since); **Weekly** goes back.
+- **The week's biggest wait on you**, in one sentence: the kind and the project.
+- **A row per project with batch work**: this week's numbers with last week's beside them. Click a
+  row to open that project's [⏱ Time](usage-and-cost.md#where-the-time-went) (it needs an open
+  session of the project).
+
+The numbers come from `cc-speed.sh` (also a command: `~/.claude/cc-speed.sh --split <date>` or
+`--weeks <n>`), which reads only what Shepherd already records: each batch unit's events, and the
+audit ledger's waits and merge answers (so the ledger has to be on, `ledger.enabled`). A unit that
+lands leaves its times in the ledger, because a batch's own files are deleted a week after it stops.
+Merges on your grant are recorded from 2026-12-14; earlier weeks show **—**, never 0. Nothing runs
+until you first open the tab; after that Shepherd reads the numbers in the background once an hour,
+and again when you open the tab on numbers older than 15 minutes.
 
 ### Background work
 

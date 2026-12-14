@@ -114,8 +114,9 @@ wait_for() { # <path> [tries]
 newhook_repo() {
   local d="$1"
   mkdir -p "$d"
+  # 2026-12-14: CHANGELOG.md ships too (the Speed tab's markers, to ~/.hammerspoon)
   cp "$ROOT"/install.sh "$ROOT"/uninstall.sh "$ROOT"/Makefile "$ROOT"/cc-*.sh "$ROOT"/cc-core.lua \
-     "$ROOT"/cc-scrub.js "$ROOT"/claude-dashboard.lua "$d/"
+     "$ROOT"/cc-scrub.js "$ROOT"/claude-dashboard.lua "$ROOT"/CHANGELOG.md "$d/"
   [ -r "$ROOT/SHIPPED" ] && cp "$ROOT/SHIPPED" "$d/"
   # 2026-12-05: SHIPPED lists skill files too (skills/<name>/...), and the installer stops on a
   # listed file the checkout lacks
@@ -138,7 +139,7 @@ newskill_repo() {
   local d="$1"
   mkdir -p "$d/skills/demo/references"
   cp "$ROOT"/install.sh "$ROOT"/uninstall.sh "$ROOT"/Makefile "$ROOT"/cc-*.sh "$ROOT"/cc-core.lua \
-     "$ROOT"/cc-scrub.js "$ROOT"/claude-dashboard.lua "$ROOT"/settings-hooks.json "$d/"
+     "$ROOT"/cc-scrub.js "$ROOT"/claude-dashboard.lua "$ROOT"/CHANGELOG.md "$ROOT"/settings-hooks.json "$d/"
   [ -r "$ROOT/SHIPPED" ] && cp "$ROOT/SHIPPED" "$d/"
   [ -d "$ROOT/skills" ] && cp -R "$ROOT/skills/." "$d/skills/"
   printf '%s\n' '---' 'name: demo' 'description: a demo skill' '---' \

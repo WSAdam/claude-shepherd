@@ -20777,6 +20777,7 @@ M.DETAIL_TABS = {
   { id = "changes",    label = "Changes" },
   { id = "stories",    label = "Plan" },  -- gated on spec/product/user-stories.md; 2026-12-05: was "User Stories" (the id stays, so pinned tabs do)
   { id = "compare",    label = "Compare" },     -- 2026-10-27: replaces Requirements; the same board on every card
+  { id = "speed",      label = "Speed" },       -- 2026-12-14 (US-232): how fast work lands, week by week; every card
 }
 M.DETAIL_TAB_DEFAULT = "activity"
 
@@ -25585,6 +25586,171 @@ function M.skillLabelSet(st, id, verdict, skill, now)
   st.labels[id] = { verdict = verdict, skill = (type(skill) == "string" and skill ~= "") and skill:sub(1, 128) or nil,
                     ts = tonumber(now) }
   return true
+end
+
+-- ---- The Speed tab (2026-12-14, US-232) -------------------------------------------------------
+-- Adam: "a feature for tracking efficiencies in a new tab next to compare". FX runs
+-- `cc-speed.sh --weeks 8 --all --json` in the background (never on the tick: core.speedDue says
+-- when) and the tab draws it week by week, with Shepherd's own changelog entries marked on their
+-- weeks; a marker click asks for `--split <date>` instead. Everything here is pure.
+do
+  M.SPEED_WEEKS = 8
+  M.SPEED_REFRESH_SECONDS = 3600     -- in the background, at most this often
+  M.SPEED_OPEN_REFRESH_SECONDS = 900 -- ...and when the tab opens on numbers older than this
+  M.SPEED_TASK_TIMEOUT = 60
+  local DAY = "^%d%d%d%d%-%d%d%-%d%d$"
+  local WAIT_KINDS = { "question", "approval", "merge", "batch" }
+  M.SPEED_WAIT_LABEL = { question = "questions", approval = "approvals", merge = "merge clicks", batch = "batch proposals" }
+
+  -- The changelog's dated `## YYYY-MM-DD — title` headings, in file order (newest first): { date, title }.
+  -- At most 80; a title is cut to 60 characters. Lines walked with find (a torn end is skipped).
+  function M.changelogMarkers(text)
+    local out = {}
+    if type(text) ~= "string" then return out end
+    local pos, n = 1, #text
+    while pos <= n and #out < 80 do
+      local nl = text:find("\n", pos, true)
+      if not nl then break end
+      local line = text:sub(pos, nl - 1)
+      pos = nl + 1
+      local date, rest = line:match("^## (%d%d%d%d%-%d%d%-%d%d)%s+(.*)$")
+      if date then
+        local title = rest:gsub("^[—–%-]+%s*", ""):gsub("%s+$", "")
+        if utf8.len(title) and utf8.len(title) > 60 then
+          title = title:sub(1, utf8.offset(title, 58) - 1):gsub("%s+$", "") .. "…"
+        end
+        if utf8.len(title) then out[#out + 1] = { date = date, title = title } end
+      end
+    end
+    return out
+  end
+
+  -- The markers on each shown week: { [weekKey] = { marker... } }. A week runs from its key to the
+  -- next key; the last one onward. A marker before the first week isn't shown.
+  function M.speedMarkerWeeks(markers, order)
+    local on = {}
+    if type(markers) ~= "table" or type(order) ~= "table" then return on end
+    for _, mk in ipairs(markers) do
+      for i = #order, 1, -1 do
+        if type(mk.date) == "string" and mk.date >= order[i] and (i == #order or mk.date < order[i + 1]) then
+          on[order[i]] = on[order[i]] or {}
+          table.insert(on[order[i]], mk)
+          break
+        end
+      end
+    end
+    return on
+  end
+
+  local function num(v) local x = tonumber(v); if x and x == x and x ~= math.huge and x ~= -math.huge then return x end end
+  local function stats(s)
+    if type(s) ~= "table" then return nil end
+    local o = { units = num(s.units) or 0, open = num(s.open) or 0, buildMin = num(s.buildMin), totalMin = num(s.totalMin),
+                waitHoursPerDay = num(s.waitHoursPerDay) or 0, waits = {} }
+    local mw = type(s.mergeWaitMin) == "table" and s.mergeWaitMin or {}
+    o.mergeWaitMin = { median = num(mw.median), p75 = num(mw.p75) }
+    if type(s.merged) == "table" then o.merged = { grant = num(s.merged.grant) or 0, click = num(s.merged.click) or 0 } end
+    local w = type(s.waits) == "table" and s.waits or {}
+    for _, k in ipairs(WAIT_KINDS) do
+      local x = type(w[k]) == "table" and w[k] or {}
+      o.waits[k] = { n = num(x.n) or 0, seconds = num(x.seconds) or 0 }
+    end
+    return o
+  end
+
+  -- cc-speed.sh's JSON, kept to the fields the tab draws: { mode, order, periods, all, projects } or nil.
+  function M.parseSpeed(raw)
+    if type(raw) ~= "string" or raw == "" then return nil end
+    local ok, t = pcall(function() return M.json.decode(raw) end)
+    if not ok or type(t) ~= "table" or (t.mode ~= "weeks" and t.mode ~= "split") or type(t.order) ~= "table" then return nil end
+    if #t.order < 1 or #t.order > 26 then return nil end
+    local rep = { mode = t.mode, order = {}, periods = {}, all = {}, projects = {}, split = num(t.split) }
+    for _, k in ipairs(t.order) do
+      if type(k) ~= "string" or not (k:match(DAY) or k == "before" or k == "after") then return nil end
+      rep.order[#rep.order + 1] = k
+      local p = type(t.periods) == "table" and type(t.periods[k]) == "table" and t.periods[k] or {}
+      rep.periods[k] = { from = num(p.from), to = num(p.to), days = num(p.days) }
+      rep.all[k] = stats(type(t.all) == "table" and t.all[k] or nil) or stats({})
+    end
+    for _, pr in ipairs(type(t.projects) == "table" and t.projects or {}) do
+      if #rep.projects >= 60 then break end
+      if type(pr) == "table" and type(pr.project) == "string" and pr.project ~= "" and #pr.project <= 120 then
+        local row = { project = pr.project, root = (type(pr.root) == "string" and #pr.root <= 1000) and pr.root or nil }
+        for _, k in ipairs(rep.order) do row[k] = stats(pr[k]) or stats({}) end
+        rep.projects[#rep.projects + 1] = row
+      end
+    end
+    return rep
+  end
+
+  -- The four headline numbers over `all`: this week (the last), last week, and the average of the 4
+  -- complete weeks before this one; `better` compares this week with that average (or last week when
+  -- there's no average) -- nil when there's nothing to compare. A grant share with no merge answers
+  -- recorded is nil, never 0.
+  local function landed(s) return s and math.max(0, (s.units or 0) - (s.open or 0)) or nil end
+  local function grantShare(s)
+    if not s or not s.merged then return nil end
+    local n = s.merged.grant + s.merged.click
+    return n > 0 and math.floor(s.merged.grant * 100 / n + 0.5) or nil
+  end
+  local HEAD = {
+    { key = "landed", label = "units landed", lower = false, get = landed },
+    { key = "cycle", label = "tab → merged, median", unit = "min", lower = true, get = function(s) return s and s.totalMin end },
+    { key = "grant", label = "merged on your grant", unit = "%", lower = false, get = grantShare },
+    { key = "waits", label = "waiting on you, h/day", unit = "h", lower = true, get = function(s) return s and s.waitHoursPerDay end },
+  }
+  function M.speedHeadline(rep)
+    if type(rep) ~= "table" or type(rep.order) ~= "table" or #rep.order == 0 then return nil end
+    local o, out = rep.order, {}
+    for _, m in ipairs(HEAD) do
+      local cur = m.get(rep.all[o[#o]])
+      local last = #o >= 2 and m.get(rep.all[o[#o - 1]]) or nil
+      local sum, cnt = 0, 0
+      for i = math.max(1, #o - 4), #o - 1 do
+        local v = m.get(rep.all[o[i]])
+        if v then sum, cnt = sum + v, cnt + 1 end
+      end
+      local avg = cnt > 0 and math.floor(sum / cnt * 10 + 0.5) / 10 or nil
+      local ref = avg or last
+      local better
+      if cur and ref and cur ~= ref then
+        if m.lower then better = cur < ref else better = cur > ref end
+      end
+      local series = {}
+      for _, k in ipairs(o) do series[#series + 1] = { k = k, v = m.get(rep.all[k]) } end
+      out[#out + 1] = { key = m.key, label = m.label, unit = m.unit, cur = cur, last = last, avg = avg, better = better,
+                        series = series }
+    end
+    return out
+  end
+
+  -- One sentence: this week's biggest wait on Adam, by kind and project. nil when nothing waited.
+  function M.speedBiggestWait(rep)
+    if type(rep) ~= "table" or type(rep.order) ~= "table" or #rep.order == 0 then return nil end
+    local k = rep.order[#rep.order]
+    local best
+    for _, pr in ipairs(rep.projects or {}) do
+      local s = pr[k]
+      for _, kind in ipairs(WAIT_KINDS) do
+        local w = s and s.waits and s.waits[kind]
+        if w and w.seconds > 0 and (not best or w.seconds > best.seconds) then
+          best = { project = pr.project, kind = kind, seconds = w.seconds, n = w.n }
+        end
+      end
+    end
+    if not best then return nil end
+    return string.format("Biggest wait on you this week: %s in %s, %.1f h (%d)",
+      M.SPEED_WAIT_LABEL[best.kind], best.project, best.seconds / 3600, best.n)
+  end
+
+  -- When the background refresh is due: never run yet, an hour since the last, or the tab opening
+  -- on numbers older than 15 minutes.
+  function M.speedDue(lastAt, now, tabOpening)
+    lastAt, now = tonumber(lastAt), tonumber(now) or 0
+    if not lastAt then return true end
+    if now - lastAt >= M.SPEED_REFRESH_SECONDS then return true end
+    return tabOpening == true and now - lastAt >= M.SPEED_OPEN_REFRESH_SECONDS
+  end
 end
 
 return M

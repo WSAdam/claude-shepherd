@@ -61,6 +61,7 @@ Every feature below has a reference page one click away. The panel lists the sam
 - [**Commits today and this week**](docs/usage-and-cost.md#commits-today-and-this-week): your
   commits and lines changed per day and project, from local git, each linked to its session.
 - [**Compare**](docs/fleet.md#compare-tab): a weekly leaderboard of your commits and lines against up to 5 GitHub users, from every repo your `gh` login can read; click a name for their repos, and a repo to open it on GitHub.
+- [**Speed**](docs/fleet.md#speed-tab): how fast batch work lands, week by week (units landed, tab to merge, merges on your grant, hours waiting on you), with Shepherd's own changes marked so you can see whether each one helped.
 - [**Where the time went**](docs/usage-and-cost.md#where-the-time-went): time lost to waits, limits, stalls and errors.
 - [**How often each skill works**](docs/providers-and-integrations.md#how-often-each-skill-works): runs and ok-rate per skill, from how each run's turn ended; your own label wins.
 - [**Shift report**](docs/usage-and-cost.md#shift-report): a summary of what the fleet did while you were away.
