@@ -6756,6 +6756,37 @@ function M.parseUnitEvents(raw)
   return memo
 end
 
+-- One unit's times from its batch's events file (2026-12-14, US-232): { opened, firstRequest,
+-- lastRequest, merged } (each nil when that event isn't there; lastRequest is the last request at
+-- or before the merge), or nil when the unit never opened a tab. A batch's files are pruned a week
+-- after it stops, so a unit that lands leaves these in the ledger (unit_timing) for cc-speed.sh.
+-- Whole lines only, walked with find: a torn last line is skipped.
+function M.unitTiming(raw, unit)
+  if type(raw) ~= "string" or raw == "" or type(unit) ~= "string" then return nil end
+  local t, reqs = {}, {}
+  local pos, n = 1, #raw
+  while pos <= n do
+    local nl = raw:find("\n", pos, true)
+    if not nl then break end
+    local line = raw:sub(pos, nl - 1)
+    pos = nl + 1
+    local ok, e = pcall(M.json.decode, line)
+    local at = ok and type(e) == "table" and e.unit == unit and tonumber(e.at) or nil
+    if at then
+      if e.event == "tab_opened" and (not t.opened or at < t.opened) then t.opened = at
+      elseif e.event == "merge_requested" then reqs[#reqs + 1] = at
+      elseif e.event == "merged" and (not t.merged or at > t.merged) then t.merged = at end
+    end
+  end
+  if not t.opened then return nil end
+  table.sort(reqs)
+  t.firstRequest = reqs[1]
+  for _, at in ipairs(reqs) do
+    if not t.merged or at <= t.merged then t.lastRequest = at end
+  end
+  return t
+end
+
 -- One line of the events file (no newline of its own; the writer adds it).
 function M.unitEventLine(id, seq, unit, session, e, at)
   return M.json.encode({ v = 1, seq = seq, at = at, batch = id, unit = unit, event = e.event, key = e.key,

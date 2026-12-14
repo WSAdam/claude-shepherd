@@ -397,6 +397,27 @@ do
   check("a unit whose session is gone -> session_ended  (" .. said(e5) .. ")", e5[5] and e5[5].unit == "eps" and e5[5].event == "session_ended" and e5[5].seq == 5)
   tick()
   check("...once", #events("b4") == 5)
+  -- 2026-12-14 (US-232): a batch's files are pruned a week after it stops, and its units' times with
+  -- them -- the Speed tab's weeks older than that read empty. A unit that merges leaves its times in
+  -- the ledger as it lands.
+  local timings = {}
+  local appendWas = fx.appendLedger
+  fx.appendLedger = function(ev)
+    if type(ev) == "table" and ev.type == "unit_timing" then timings[#timings + 1] = ev end
+    return appendWas(ev)
+  end
+  local st4 = decoded(FD .. "/b4.state.json")
+  st4.units.zeta.result = "merged"
+  write(FD .. "/b4.state.json", json.encode(st4))
+  fx._fleetState.b4 = nil
+  tick()
+  local e6 = events("b4")
+  check("zeta merges: its merged event is relayed  (" .. said(e6) .. ")", e6[6] and e6[6].unit == "zeta" and e6[6].event == "merged")
+  check("...and its times go to the ledger as it lands", #timings == 1 and timings[1].unit == "zeta" and timings[1].batch == "b4"
+        and timings[1].opened == e6[2].at and timings[1].merged == e6[6].at and timings[1].cwd == "/r/A")
+  tick()
+  check("...once", #timings == 1)
+  fx.appendLedger = appendWas
   -- a running batch is never pruned; one stopped over a week ago goes, its events with it
   write(FD .. "/b5.json", json.encode({ v = 1, id = "b5", nonce = "n-b5", driver = { session_id = "drv", pid = "4242", name = "A-drv" },
     repo = "/r/A", commonDir = "/r/A/.git", title = "Old", mergeWhenGreen = false, at = now - 30 * 86400, phase = "stopped",
@@ -409,7 +430,7 @@ do
   check("a batch stopped over a week ago is pruned, its events file too",
         read(FD .. "/b5.json") == nil and read(FD .. "/b5.state.json") == nil and read(FD .. "/b5.events.jsonl") == nil and read(FD .. "/b5.stop") == nil)
   check("...while a batch stopped just now keeps its files", read(FD .. "/b1.json") ~= nil and read(FD .. "/b1.state.json") ~= nil)
-  check("...and a running one keeps its events", #events("b4") == 5)
+  check("...and a running one keeps its events", #events("b4") == 6)   -- 2026-12-14: zeta's merge above is the sixth
   local s1 = decoded(FD .. "/b1.state.json")
   check("Stop records when the batch stopped (the prune's clock)", s1 and s1.grant and tonumber(s1.grant.stoppedAt) ~= nil)
 end

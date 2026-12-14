@@ -2,3 +2,5 @@
 {"type":"merge_answered","by":"adam","branch":"feat/u5","ts":1797771350,"cwd":"/r/Proj A","worktree":"/r/Proj A/.claude/worktrees/u5","name":"Proj A"}
 {"type":"waited","source":"merge","seconds":60,"ts":1797771350,"cwd":"/r/Proj A/.claude/worktrees/u5","name":"u5"}
 {"type":"waited","source":"question","seconds":120,"ts":1797768100,"cwd":"/r/Proj A","name":"Proj A"}
+{"type":"unit_timing","batch":"b9","unit":"old1","cwd":"/r/Proj A","name":"Proj A","opened":1794312000,"firstRequest":1794315000,"lastRequest":1794315000,"merged":1794315600,"ts":1797770000}
+{"type":"unit_timing","batch":"b1","unit":"u1","cwd":"/r/Proj A","name":"Proj A","opened":1796472000,"firstRequest":1796475000,"lastRequest":1796475000,"merged":1796476200,"ts":1797770100}

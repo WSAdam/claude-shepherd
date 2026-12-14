@@ -103,9 +103,14 @@ records() {
     [ -f "$lf" ] || continue
     d="${lf##*/}"; d="${d%.jsonl}"
     [[ "$d" < "$FIRST_FILE" ]] && continue
-    jq -c 'select(.type == "waited" or .type == "merge_answered")
-      | {k: .type, cwd: (.worktree // .cwd // ""), name: (.name // ""), src: (.source // ""), by: (.by // ""),
-         s: (.seconds // 0), at: (.ts // 0)}' "$lf" 2>/dev/null
+    # a unit_timing is a landed unit's times, left by Shepherd before its batch's files are pruned
+    jq -c 'if .type == "unit_timing" then
+             {k: "unit_t", cwd: (.cwd // ""), name: (.name // ""), b: (.batch // ""), u: (.unit // ""),
+              open: .opened, req1: .firstRequest, lastReq: .lastRequest, merged: .merged}
+           elif .type == "waited" or .type == "merge_answered" then
+             {k: .type, cwd: (.worktree // .cwd // ""), name: (.name // ""), src: (.source // ""), by: (.by // ""),
+              s: (.seconds // 0), at: (.ts // 0)}
+           else empty end' "$lf" 2>/dev/null
   done
 }
 
@@ -153,10 +158,18 @@ REPORT="$(printf '%s\n' "$RECS" | jq -sc --argjson periods "$PERIODS" --argjson 
         . as $g
         | ($g | map(select(.e == "merged") | .at) | max) as $m
         | ($g | map(select(.e == "merge_requested") | .at) | sort) as $reqs
-        | { p: $g[0].p, root: $g[0].root, open: ($g | map(select(.e == "tab_opened") | .at) | min), merged: $m, req1: $reqs[0],
+        | { p: $g[0].p, root: $g[0].root, b: $g[0].b, u: $g[0].u,
+            open: ($g | map(select(.e == "tab_opened") | .at) | min), merged: $m, req1: $reqs[0],
             lastReq: (if $m == null then null else ([$reqs[] | select(. <= $m)] | last) end) })
-      | map(select(.open != null) | . + {per: per(.open)}) | map(select(.per != null))) as $U
-  | (map(select(.k != "unit")) | map(. + {root: rootOf} | . + {p: (if .root != null then (.root | split("/") | last) else .name end), per: per(.at)})
+      | map(select(.open != null))) as $U0
+  # landed units of batches whose files are gone, from the ledger -- never one still in the batch files
+  | ($U0 | map([.b, .u])) as $live
+  | (map(select(.k == "unit_t" and (.open | type) == "number")) | unique_by([.b, .u])
+      | map(. as $t | select(any($live[]; . == [$t.b, $t.u]) | not)
+            | . + {root: rootOf} | . + {p: (if .root != null then (.root | split("/") | last) else .name end)})
+      | map(select(.p != null and .p != ""))) as $T0
+  | ($U0 + $T0 | map(. + {per: per(.open)}) | map(select(.per != null))) as $U
+  | (map(select(.k == "waited" or .k == "merge_answered")) | map(. + {root: rootOf} | . + {p: (if .root != null then (.root | split("/") | last) else .name end), per: per(.at)})
       | map(select(.per != null and .p != null and .p != ""))) as $L
   | [$periods[].key] as $keys
   | ($periods | map({key: .key, value: .days}) | from_entries) as $D

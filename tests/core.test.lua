@@ -16408,5 +16408,21 @@ do
         and core.mailboxRewakeLive("garbage", NOW, NOW) == false)
 end
 
+-- ---- a batch unit's times, for the ledger when it lands (2026-12-14) ----
+do
+  -- 2026-12-14 (US-232): a batch's files are pruned a week after it stops, its units' times with them.
+  -- core.unitTiming reads one unit's times from the batch's events file, for the ledger's unit_timing.
+  local raw = assert(io.open(HERE .. "__fixtures__/speed/cc-fleet/b1.events.jsonl")):read("a")
+  local T0 = 1796472000
+  local t = core.unitTiming(raw, "u2")
+  check("a unit's times: tab opened, its first and last merge request, merged",
+        t and t.opened == T0 + 600 and t.firstRequest == T0 + 2400 and t.lastRequest == T0 + 4800 and t.merged == T0 + 5400)
+  check("...a unit not in the file has none", core.unitTiming(raw, "nope") == nil)
+  check("...a torn last line is skipped, not misread",
+        (core.unitTiming(raw .. '{"unit":"u2","event":"merged","at":9', "u2") or {}).merged == T0 + 5400)
+  check("...nothing to read, nothing", core.unitTiming(nil, "u2") == nil and core.unitTiming("", "u2") == nil)
+end
+
+
 print(string.format("-- core.test.lua: %d run, %d failed --", run, failed))
 os.exit(failed == 0 and 0 or 1)

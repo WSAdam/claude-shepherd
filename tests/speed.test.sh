@@ -95,6 +95,11 @@ assert_eq "the split report says which mode it is" '"split"' "$(q '.mode')"
 assert_eq "...and the weekly one" '"weeks"' "$(w '.mode')"
 assert_eq "the weekly text heads each column with its week" "yes" \
   "$(bash "$SP" --weeks 4 2>/dev/null | grep -qE 'All projects +11-30 +12-07 +12-14 +12-21' && echo yes || echo no)"
+# 2026-12-14: a batch's files are pruned a week after it stops; a unit that landed left its times in
+# the ledger (unit_timing), so its week still counts it -- and a live batch's unit isn't counted twice
+assert_eq "a unit from a pruned batch counts in its week, from the ledger" '{"units":1,"totalMin":60}' \
+  "$(bash "$SP" --weeks 7 --json 2>/dev/null | jq -c '.projects[] | select(.project == "Proj A") | .["2026-11-09"] | {units, totalMin}')"
+assert_eq "...and a unit still in its batch's files isn't counted again from the ledger" "3" "$(q "$A | .before.units")"
 bash "$SP" --weeks 40 >/dev/null 2>&1; rc=$?
 assert_eq "--weeks past 26 is refused (exit 2)" "2" "$rc"
 bash "$SP" --weeks 4 --split 2026-12-14 >/dev/null 2>&1; rc=$?

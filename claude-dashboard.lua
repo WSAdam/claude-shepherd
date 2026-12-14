@@ -5189,6 +5189,7 @@ function FX.relayFleet(list)
       for _, e in ipairs(evs) do
         p.seq = p.seq + 1
         p.lines[#p.lines + 1] = core.unitEventLine(w.id, p.seq, w.slug, w.us.session.name, e, now)
+        if e.event == "merged" then p.landed = p.landed or {}; p.landed[#p.landed + 1] = w.slug end
         print("[cc-dashboard] ⇉ batch " .. w.id .. " unit " .. w.slug .. " #" .. p.seq .. ": " .. e.event)
       end
     elseif seen ~= memo.seen[w.slug] then
@@ -5203,6 +5204,20 @@ function FX.relayFleet(list)
       local memo = FX._fleetRelay[id]
       memo.seq = p.seq
       for slug, seen in pairs(p.seen) do memo.seen[slug] = seen end
+      -- 2026-12-14 (US-232): a unit that lands leaves its times in the ledger -- the batch's own files
+      -- are pruned a week after it stops, and the Speed tab (cc-speed.sh) reads weeks back
+      if p.landed then
+        local raw = FX.readFile(FX.fleetEventsPath(id))
+        local repo = FX._fleetBatches and FX._fleetBatches[id] and FX._fleetBatches[id].repo or nil
+        for _, slug in ipairs(p.landed) do
+          local t = core.unitTiming(raw, slug)
+          if t then
+            FX.appendLedger({ type = "unit_timing", batch = id, unit = slug, cwd = repo,
+              name = type(repo) == "string" and repo:match("([^/]+)/*$") or nil, opened = t.opened,
+              firstRequest = t.firstRequest, lastRequest = t.lastRequest, merged = t.merged })
+          end
+        end
+      end
     else
       print("[cc-dashboard] ❌ couldn't append batch " .. id .. "'s events to " .. FX.fleetEventsPath(id))
     end
