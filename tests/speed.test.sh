@@ -76,6 +76,30 @@ assert_eq "...with merges on the grant / by click summed too" '{"grant":1,"click
 assert_eq "...and the text leads with it" "All projects" \
   "$(bash "$SP" --split 2026-12-14 2>/dev/null | grep -m1 -oE '^(All projects|Other|Proj A)')"
 
+# ---- week by week, for the Speed tab (2026-12-14, US-232) ----
+# The clock is Monday 2026-12-21 12:00 UTC: the current week is half a day old.
+W="$(bash "$SP" --weeks 4 --json 2>/dev/null)"
+w() { printf '%s' "$W" | jq -c "$1" 2>/dev/null; }
+WA='.projects[] | select(.project == "Proj A")'
+assert_eq "--weeks 4: the last four weeks, Monday to Monday, oldest first" \
+  '["2026-11-30","2026-12-07","2026-12-14","2026-12-21"]' "$(w '.order')"
+assert_eq "...the current one runs to now" '{"from":1797811200,"to":1797854400,"days":0.5}' "$(w '.periods["2026-12-21"]')"
+assert_eq "...each unit in the week its tab opened" '[3,0,3,0]' "$(w "[$WA | .[\"2026-11-30\"].units, .[\"2026-12-07\"].units, .[\"2026-12-14\"].units, .[\"2026-12-21\"].units]")"
+assert_eq "...with that week's times" '{"units":3,"open":1,"buildMin":40,"mergeWaitMin":{"median":1,"p75":2},"totalMin":42}' \
+  "$(w "$WA | .[\"2026-12-14\"] | $TIMES")"
+assert_eq "...merges on the grant only in a week the ledger kept them, null before" '[null,{"grant":1,"click":1}]' \
+  "$(w "[$WA | .[\"2026-11-30\"].merged, .[\"2026-12-14\"].merged]")"
+assert_eq "...and the all-projects total per week" "4" "$(w '.all["2026-11-30"].units')"
+assert_eq "each project carries its folder, for the tab's link to its Time view" '"/r/Proj A"' "$(w "$WA | .root")"
+assert_eq "the split report says which mode it is" '"split"' "$(q '.mode')"
+assert_eq "...and the weekly one" '"weeks"' "$(w '.mode')"
+assert_eq "the weekly text heads each column with its week" "yes" \
+  "$(bash "$SP" --weeks 4 2>/dev/null | grep -qE 'All projects +11-30 +12-07 +12-14 +12-21' && echo yes || echo no)"
+bash "$SP" --weeks 40 >/dev/null 2>&1; rc=$?
+assert_eq "--weeks past 26 is refused (exit 2)" "2" "$rc"
+bash "$SP" --weeks 4 --split 2026-12-14 >/dev/null 2>&1; rc=$?
+assert_eq "...and so is --weeks with --split" "2" "$rc"
+
 # ---- a session started in a repo's subfolder counts under the repo (2026-12-14) ----
 # 2026-12-14: the live run listed `backend`, `frontend` and `cypress` -- sessions started in a repo's
 # subfolder -- as projects of their own
