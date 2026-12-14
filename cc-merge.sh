@@ -191,7 +191,34 @@ cmd_request() {
           # 2026-12-07: 16000 bytes = core.MERGE_HOLD_NOTE_CHARS (4000) characters of UTF-8: a Not yet
           # now carries Adam's line notes on the review's diff, a `path:line -- note` line each
           note="$(jq -r '.note // empty' "$claim" 2>/dev/null | head -c 16000)"
+          # 2026-12-14 (US-233): a unit released from a merge train -- Shepherd ran the test command once
+          # on the train's combined code, so the steps skip this unit's own suite runs
+          local tn="" tof="" tcmd=""
+          if [ "$verdict" = "merge" ] && [ -n "$(jq -r '.train.tree // empty' "$claim" 2>/dev/null)" ]; then
+            tn="$(jq -r '.train.n // empty' "$claim" 2>/dev/null)"; tof="$(jq -r '.train.of // empty' "$claim" 2>/dev/null)"
+            tcmd="$(jq -r '.train.command // empty' "$claim" 2>/dev/null | head -c 200)"
+          fi
           rm -f "$claim" "$DEC".parked.*
+          if [ "$verdict" = "merge" ] && [ -n "$tn" ]; then
+            update_req '.phase = "approved" | .approvedAt = $t | .train = true' --argjson t "$(date +%s)"
+            cat <<EOF
+MERGE APPROVED (train-tested) -- Adam's batch grant merges $branch into $base as unit $tn of $tof in a
+merge train. Shepherd already ran \`$tcmd\` once on the train's combined code (every unit of it stacked
+on $base, in order), and it passed. So: no suite run of your own. In order:
+$( [ "$inside" = yes ] || echo "0. EnterWorktree with path $wt (you asked from the main checkout) -- the rebase happens there." )
+1. In the worktree, rebase on $base: git rebase $base   ($base now holds the units ahead of you)
+   A conflict means the train's code isn't what lands: run step 4's blocked form and stop.
+2. ExitWorktree (action "keep") to get back to the main checkout.
+3. There: git merge --ff-only $branch
+   If $base moved in the meantime, EnterWorktree with path $wt and go back to step 1.
+4. ~/.claude/cc-merge.sh done --result merged
+   Shepherd checks $base holds exactly the code the train tested once the last unit lands, and runs
+   the test command on $base itself if it doesn't. Do the project's own post-merge steps (its
+   CLAUDE.md) only if they are more than a test run.
+   If you can't finish: ~/.claude/cc-merge.sh done --result blocked --note "<why>" -- then stop.
+EOF
+            exit 0
+          fi
           if [ "$verdict" = "merge" ]; then
             update_req '.phase = "approved" | .approvedAt = $t' --argjson t "$(date +%s)"
             cat <<EOF

@@ -166,6 +166,27 @@ grep -q "NOT YET: rename the helper first" "$TMP/out.s2" && got=yes || got=no
 assert_eq "...passing Adam's note to the session" "yes" "$got"
 assert_absent "...and the request is gone" "$MD/s2.json"
 
+# ---- train-tested (2026-12-14, US-233) ----
+# A unit released from a merge train: Shepherd ran the test command once on the train's combined
+# code, so its steps are rebase and fast-forward, with no suite run of its own.
+req "$WT" t1 & bg=$!
+wait_for "$MD/t1.json"
+nt="$(jq -r .nonce "$MD/t1.json")"
+jq -n --arg n "$nt" '{nonce:$n, verdict:"merge", note:"",
+  train:{id:"t7", tree:"cccccccccccccccccccccccccccccccccccccccc", command:"deno task test", n:2, of:3}}' > "$MD/t1.decision.tmp"
+mv "$MD/t1.decision.tmp" "$MD/t1.decision"
+wait $bg
+assert_eq "a train-tested approval: exit 0" "0" "$(cat "$TMP/rc.t1")"
+assert_eq "...printing MERGE APPROVED (train-tested), with its place in the train" "yes" \
+  "$(grep -q 'MERGE APPROVED (train-tested)' "$TMP/out.t1" && grep -q 'unit 2 of 3' "$TMP/out.t1" && echo yes || echo no)"
+assert_eq "...naming the run that tested it" "yes" "$(grep -q 'deno task test' "$TMP/out.t1" && echo yes || echo no)"
+assert_eq "...with the rebase, the ff-merge and done" "yes" \
+  "$(grep -q 'git rebase fix/demo\|git rebase main' "$TMP/out.t1" && grep -q 'git merge --ff-only fix/demo' "$TMP/out.t1" \
+     && grep -q 'cc-merge.sh done --result merged' "$TMP/out.t1" && echo yes || echo no)"
+assert_eq "...and no suite run of its own" "no" "$(grep -qi 'run the full suite' "$TMP/out.t1" && echo yes || echo no)"
+assert_json "...the request moves to approved, as any merge" "$MD/t1.json" .phase approved
+rm -f "$MD/t1.json"
+
 # ---- withdrawn (Shepherd removed it: the card was closed) ----
 req "$WT" s3 & bg=$!
 wait_for "$MD/s3.json"
